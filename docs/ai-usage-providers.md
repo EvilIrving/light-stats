@@ -128,12 +128,14 @@ Overview 展示规则：多窗口 provider 折叠为一行，只显示最紧的�
 
 | 项 | 值（均为实测） |
 |---|---|
-| 凭据 | Keychain generic password，`service=gemini`、`account=antigravity`（`agy` 经 go-keyring 写入），值 = `go-keyring-base64:` + base64(`{"token":{"access_token","refresh_token","expiry"}}`) |
-| 读取 | `/usr/bin/security find-generic-password -s gemini -a antigravity -w`，走共享 `KeychainCredentialReader`，不弹授权框 |
+| 凭据 | 两处，同一份 grant：Keychain generic password（`service=gemini`、`account=antigravity`，`agy` 经 go-keyring 写入，值 = `go-keyring-base64:` + base64(`{"token":{"access_token","refresh_token","expiry"}}`)）与纯 JSON 文件 `~/.gemini/antigravity-cli/antigravity-oauth-token`（`0600`，内容同一个 `token` 对象，无信封） |
+| 读取 | Keychain `/usr/bin/security find-generic-password -s gemini -a antigravity -w`（走共享 `KeychainCredentialReader`，不弹授权框）与文件两处都读，取 `expiry` 更晚的那一份（见下） |
 | 端点 | `POST daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary`，body `{}`；并用 `POST …/v1internal:retrieveUserQuota`（body `{}`）补齐组摘要里缺失的模型族 |
 | 刷新 | `oauth2.googleapis.com/token` 的 refresh_token grant；client 用两家 CLI 共用的公开 Cloud Code Assist client（`1071006060591-…apps.googleusercontent.com`），换 client 会被拒 |
-| 写回 | **不写回**。刷新结果只留在进程内（`AntigravityTokenCache`），`agy` 是那个 Keychain 条目的唯一写入者 |
+| 写回 | **不写回**。刷新结果只留在进程内（`AntigravityTokenCache`），两处存储的唯一写入者都是 `agy` |
 | User-Agent | **必须是 `antigravity-cli`**。配额服务按调用方身份发放许可，UA 里不含 antigravity 一律 403 `not have a valid license of this product`（实测 `Light Stats/1.9.6`、`gemini-cli/0.30.0`、无 UA 都是 403，`antigravity-cli` 200） |
+
+**凭据有两个住处，`agy` 1.5 会在两者之间来回搬（2026-11-30 实测）**：它写入走 composite storage，keyring 写失败就退回文件，日志原话是 `Failed keyring SaveToken, falling back to file when applicable: exit status 45`（`security` 退出码 45 = 条目已存在）→ `using file-based token storage for writes for the rest of this process`；退回之后 Keychain 那条条目消失，grant 只在文件里。一小时后再起一次 `agy`，它又把 Keychain 条目建了回来并删掉文件。只读其中一处就会在已登录的账号上报「未找到凭证」（实测 2026-11-30 00:42 起连续报这个）。所以两处都读、取 `expiry` 更晚的那份：同一次刷新写进哪边，哪边就是 `agy` 自己也会用的那份；无 `expiry` 的那份输给有 `expiry` 的。文件缺失、读不了、写到一半都只当没读到，不影响 Keychain 路径。
 
 响应结构：
 

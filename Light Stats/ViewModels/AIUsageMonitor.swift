@@ -51,6 +51,7 @@ final class AIUsageMonitor: ObservableObject {
     private var inFlight: Set<AIProvider> = []
     private var lastSuccessAt: [AIProvider: Date] = [:]
     private let settings = SettingsManager.shared
+    private static let log = AppLogger(category: "AIUsageMonitor")
 
     /// Refresh triggered by popover opening only if data is older than this
     private let popoverStaleThreshold: TimeInterval = 60
@@ -158,6 +159,10 @@ final class AIUsageMonitor: ObservableObject {
             } catch let error as AIUsageError {
                 result = .failure(error)
             } catch {
+                // Anything that is not an AIUsageError still has to reach the
+                // journal with its own text: `.network` is what the panel shows,
+                // but collapsing the cause into it is how a real one goes unseen.
+                Self.log.notice("\(provider.rawValue) fetch failed: \(error)")
                 result = .failure(.network)
             }
 

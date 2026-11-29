@@ -2,9 +2,10 @@
 //  AntigravityUsageTests.swift
 //  Light Stats Tests
 //
-//  Locks the two Antigravity seams that carry a product rule: the Keychain blob
-//  `agy` writes, and the quota summary collapsing its two model groups into the
-//  panel's 5h / 7d rows. Fixtures are real (sanitized) responses.
+//  Locks the two seams that carry a product rule: where `agy` keeps its OAuth
+//  grant (the Keychain envelope, and the file it falls back to), and the quota
+//  summary collapsing its two model groups into the panel's 5h / 7d rows.
+//  Fixtures are real (sanitized) responses.
 //
 
 import XCTest
@@ -60,8 +61,12 @@ final class AntigravityUsageTests: XCTestCase {
 
     func testDecodeCredentialRejectsForeignAndIncompleteBlobs() throws {
         XCTAssertNil(
-            AntigravityUsageService.decodeCredential(Data(#"{"token":{"access_token":"x"}}"#.utf8)),
-            "a blob without the go-keyring marker is not an Antigravity credential"
+            AntigravityUsageService.decodeCredential(Data(#"{"access_token":"x"}"#.utf8)),
+            "a JSON value without the grant's token object is not an Antigravity credential"
+        )
+        XCTAssertNil(
+            AntigravityUsageService.decodeCredential(Data("go-keyring-base64:not-base64!".utf8)),
+            "an envelope that does not decode is refused rather than guessed at"
         )
 
         let withoutAccessToken = try keyringBlob(["token": ["refresh_token": "1//test-refresh"]])
@@ -69,6 +74,89 @@ final class AntigravityUsageTests: XCTestCase {
             AntigravityUsageService.decodeCredential(withoutAccessToken),
             "a grant with no access token cannot be polled"
         )
+    }
+
+    /// `agy`'s second store is the same grant as plain JSON — no envelope, extra
+    /// keys, and whatever trailing newline the write left behind.
+    func testDecodeCredentialReadsTheFileFallbackGrant() throws {
+        let file = Data("""
+        {
+          "token": {
+            "access_token": "ya29.file-access",
+            "token_type": "Bearer",
+            "refresh_token": "1//file-refresh",
+            "expiry": "2026-11-30T01:40:59.670832+08:00",
+            "expires_in": 3599
+          },
+          "auth_method": "consumer",
+          "id_token_email": "user@example.com"
+        }
+
+        """.utf8)
+
+        let credential = try XCTUnwrap(AntigravityUsageService.decodeCredential(file))
+        XCTAssertEqual(credential.accessToken, "ya29.file-access")
+        XCTAssertEqual(credential.refreshToken, "1//file-refresh")
+        XCTAssertEqual(
+            credential.expiry?.timeIntervalSince1970 ?? -1,
+            1_795_974_059.670832,
+            accuracy: 0.001,
+            "the file keeps a fractional-second expiry in local offset"
+        )
+    }
+
+    func testFileCredentialReadsTheFileAgyFallsBackTo() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lightstats-agy-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let url = directory.appendingPathComponent("antigravity-oauth-token")
+        try Data(#"{"token":{"access_token":"ya29.on-disk"}}"#.utf8).write(to: url)
+
+        XCTAssertEqual(AntigravityUsageService.fileCredential(at: url)?.accessToken, "ya29.on-disk")
+        XCTAssertNil(
+            AntigravityUsageService.fileCredential(at: directory.appendingPathComponent("absent")),
+            "a missing file leaves the Keychain reading in charge"
+        )
+    }
+
+    func testTokenFileIsThePathAgyWrites() {
+        let expected = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
+        XCTAssertEqual(AntigravityUsageService.tokenFileURL.path, expected.path)
+    }
+
+    /// Two stores of one grant — the Keychain item and the file fallback. The
+    /// reading with the later expiry is the one `agy` refreshed last, so that is
+    /// the one polled; a store that names no expiry cannot win that comparison.
+    func testFreshestTakesTheLaterExpiry() {
+        let now = Date()
+        let stale = AntigravityUsageService.Credential(
+            accessToken: "stale",
+            refreshToken: "r",
+            expiry: now.addingTimeInterval(-3_600)
+        )
+        let fresh = AntigravityUsageService.Credential(
+            accessToken: "fresh",
+            refreshToken: "r",
+            expiry: now
+        )
+        let undated = AntigravityUsageService.Credential(
+            accessToken: "undated",
+            refreshToken: "r",
+            expiry: nil
+        )
+
+        XCTAssertEqual(AntigravityUsageService.freshest([stale, fresh])?.accessToken, "fresh")
+        XCTAssertEqual(AntigravityUsageService.freshest([fresh, stale])?.accessToken, "fresh")
+        XCTAssertEqual(
+            AntigravityUsageService.freshest([undated, stale])?.accessToken,
+            "stale",
+            "a known expiry beats an unknown one"
+        )
+        XCTAssertEqual(AntigravityUsageService.freshest([nil, fresh])?.accessToken, "fresh")
+        XCTAssertNil(AntigravityUsageService.freshest([nil, nil]))
     }
 
     func testDecodeCredentialDropsAnEmptyRefreshToken() throws {

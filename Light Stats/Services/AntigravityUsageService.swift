@@ -2,12 +2,13 @@
 //  AntigravityUsageService.swift
 //  Light Stats
 //
-//  Quota for the Antigravity CLI (`agy`). Three measured facts shape this file:
+//  Quota for the Antigravity CLI (`agy`). Five measured facts shape this file:
 //
 //  1. `agy` keeps its OAuth grant in macOS Keychain as a generic password
 //     (service `gemini`, account `antigravity`) whose value is
 //     `go-keyring-base64:` plus base64 of
-//     `{"token": {"access_token", "refresh_token", "expiry"}}`.
+//     `{"token": {"access_token", "refresh_token", "expiry"}}`. In the file
+//     fallback the same object is plain JSON.
 //  2. The quota service is licence-gated on caller identity: a request whose
 //     User-Agent does not name Antigravity is refused with 403, no matter how
 //     valid its token. Sending the CLI's own user agent is what makes the read
@@ -18,9 +19,18 @@
 //  4. The group summary stopped returning the Gemini group (backend change);
 //     Gemini metering now only exists in `retrieveUserQuota`'s per-model
 //     buckets, which the panel reads to keep the Gemini pool visible.
+//  5. That grant has a second home, and `agy` 1.5 moves it — in both
+//     directions. Measured 2026-11-30: "Failed keyring SaveToken, falling back
+//     to file when applicable: exit status 45" (`security`'s "item already
+//     exists"), after which the Keychain item was gone and only
+//     `~/.gemini/antigravity-cli/antigravity-oauth-token` carried the grant;
+//     an hour later a later `agy` launch had recreated the Keychain item and
+//     removed the file. Reading only one store therefore reports "credentials
+//     missing" for an account that is signed in, so both are read and the
+//     fresher expiry wins — that is the grant `agy` itself would use.
 //
-//  The Keychain item stays `agy`'s: a token refreshed here lives in this
-//  process only, never written back.
+//  Both stores stay `agy`'s: a token refreshed here lives in this process
+//  only, never written back anywhere.
 //
 
 import Foundation
@@ -35,6 +45,7 @@ nonisolated enum AntigravityUsageService: UsageProviding {
     private static let keychainService = "gemini"
     private static let keychainAccount = "antigravity"
     private static let keyringPrefix = "go-keyring-base64:"
+    private static let tokenFilePath = ".gemini/antigravity-cli/antigravity-oauth-token"
 
     private static let quotaSummaryURL = URL(
         string: "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
@@ -198,14 +209,24 @@ nonisolated enum AntigravityUsageService: UsageProviding {
         let secret: String
     }
 
-    /// Testable seam: decode the blob `agy` stored. Returns nil when the item is
-    /// absent or does not carry the grant shape.
+    /// Testable seam: decode a grant from either store `agy` writes — the
+    /// `go-keyring-base64:` envelope the `security` CLI prints, or the plain
+    /// JSON of its file fallback. Returns nil when neither shape is present.
     static func decodeCredential(_ raw: Data) -> Credential? {
         guard let text = String(data: raw, encoding: .utf8) else { return nil }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix(keyringPrefix),
-              let encoded = Data(base64Encoded: String(trimmed.dropFirst(keyringPrefix.count))),
-              let json = try? JSONSerialization.jsonObject(with: encoded) as? [String: Any],
+
+        let payload: Data
+        if trimmed.hasPrefix(keyringPrefix) {
+            guard let encoded = Data(base64Encoded: String(trimmed.dropFirst(keyringPrefix.count))) else {
+                return nil
+            }
+            payload = encoded
+        } else {
+            payload = Data(trimmed.utf8)
+        }
+
+        guard let json = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
               let token = json["token"] as? [String: Any],
               let accessToken = token["access_token"] as? String,
               !accessToken.isEmpty else {
@@ -220,11 +241,34 @@ nonisolated enum AntigravityUsageService: UsageProviding {
         )
     }
 
+    /// The file `agy` falls back to. Absent, unreadable, or half-written content
+    /// simply yields nil and leaves the Keychain reading in charge.
+    static func fileCredential(at url: URL) -> Credential? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return decodeCredential(data)
+    }
+
+    /// `agy`'s file store. Named here so a move is a one-line change.
+    static var tokenFileURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(tokenFilePath)
+    }
+
+    /// Two stores of one grant: the later expiry is the one `agy` refreshed last,
+    /// so it is the reading the CLI itself would use. An unknown expiry loses to
+    /// a known one.
+    static func freshest(_ candidates: [Credential?]) -> Credential? {
+        candidates.compactMap { $0 }.max { lhs, rhs in
+            (lhs.expiry ?? .distantPast) < (rhs.expiry ?? .distantPast)
+        }
+    }
+
     private static func readCredential() throws -> Credential {
-        guard let raw = KeychainCredentialReader.readGenericPassword(
+        let keychain = KeychainCredentialReader.readGenericPassword(
             service: keychainService,
             account: keychainAccount
-        ), let credential = decodeCredential(raw) else {
+        ).flatMap(decodeCredential)
+
+        guard let credential = freshest([keychain, fileCredential(at: tokenFileURL)]) else {
             throw AIUsageError.credentialsMissing
         }
         return credential
