@@ -141,7 +141,7 @@ final class LocalizationManager: ObservableObject {
 
 // MARK: - Thread-safe Bundle Cache
 
-private nonisolated final class LocalizationBundleCache: @unchecked Sendable {
+nonisolated private final class LocalizationBundleCache: @unchecked Sendable {
     private let lock = NSLock()
     private var language: AppLanguage?
     private var bundles: [AppLanguage: Bundle] = [:]
