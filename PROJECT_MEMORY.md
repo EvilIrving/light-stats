@@ -16,11 +16,29 @@
    - 将原根目录 `DESIGN.md`（实际为官网规范）拆分：官网规范归入 `website/DESIGN.md`，根目录 `DESIGN.md` 规范客户端产品与 UI/UX 架构（无嵌套卡片、固定宽、360×780 几何）。
    - 将已完成的临时跟踪文档 `task.md` 归档至 `docs/archive/task-display-brightness.md`。
 
+## macOS 隐藏与恢复必须读回状态，不能相信请求返回值 · 2026-09-17 01:16 · Codex
+
+本机 macOS 26.4 实测：对临时、无窗口的普通 App 调用 `NSRunningApplication.hide()` 返回 `false`，
+主 run loop 推进后 `isHidden` 却变为 `true`；`unhide()` 同样返回 `false`，实际又恢复可见。
+旧实现只有 `hide() == true` 才记录 PID，因此实际隐藏发生后 `tracked` 仍为 0，连续摇动始终选择
+隐藏分支，无法恢复。此前把重点放在摇动切换分支和重启丢失记录，并没有解释这个主要失败路径。
+
+`WindowVisibilityService` 现以请求后的可见状态确认结果，主 actor 串行处理操作并异步等待 AppKit
+刷新，不阻塞 run loop。请求返回 false 但状态到位应算成功；返回 true 但状态未到位不得算成功。
+恢复失败保留记录供重试；操作前已经隐藏的 App 不能纳入我们的恢复范围。恢复记录存于
+`Application Support/Light Stats/WindowVisibility/hidden-applications.json`，校验 PID 和 BSD 启动时间，
+既支持 App 替换/重启后继续恢复，也避免 PID 复用误操作。关闭窗口管理则清除记录但不主动恢复。
+旧版从未记录的隐藏对象无法可靠追溯，不能通过“恢复所有隐藏 App”猜测补救。
+
+单元测试用注入的应用快照和请求结果覆盖两种返回值与实际状态不一致的路径；真实 API 验证使用隔离
+测试进程，不触碰用户窗口。已用实际服务完成隐藏→重新创建服务→恢复的系统验证，两次 API 均返回
+false，但实际状态确认成功。日志应同时看 `attempted`、`confirmed`、`requestReturnedFalse` 和 `tracked`，
+不能仅凭上层 `succeeded` 判断；旧版用 `count >= 0` 判成功，零操作也会报成功。
+
 ## 私有 API 不做全局禁用 · 2026-09-14 · pi
 
 产品规则：**私有 API 不是限制**。需要就用，按收益与稳定性单独评估，不设「尽量走公开 API」的隐含门槛。
-`docs/wins-window-management-teardown.md` §6.7 早已把「No private API as a shortcut」判为**删掉**，这里把它
-记为长期决定：AGENTS.md / CLAUDE.md 里不要再出现这类禁则，也不要为使用私有 API 写辩护式说明——注释和文档只写
+「私有 API 一律不用」这条隐含禁则已经删掉，这里把它记为长期决定：AGENTS.md / CLAUDE.md 里不要再出现这类禁则，也不要为使用私有 API 写辩护式说明——注释和文档只写
 它做什么、为什么非它不可、失败时怎么退化。处理方式固定为：`dlsym` 惰性解析、不直接链接、失败可优雅退化。
 
 当前在用两处：Apple Silicon 的 DDC 显示器亮度（`Services/DisplayControl/`），演示指针的
