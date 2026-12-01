@@ -598,8 +598,8 @@ extension AppDelegate {
             titlebarGestureService.stop()
             removeWindowControlsStatusItem()
         }
+        // `syncWindowSnapPipeline()` already invokes `syncWindowPreviewPipeline(configuration)`.
         syncWindowSnapPipeline()
-        syncWindowPreviewPipeline(settings.windowSnap)
     }
 
     private func startWindowSnapHotKeysOrPrompt() {

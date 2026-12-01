@@ -145,13 +145,9 @@ actor WindowThumbnailService {
     // MARK: - Enumeration
 
     private func shareableWindow(for windowID: CGWindowID) async -> SCWindow? {
-        if let cached = shareableWindows[windowID], isShareableFresh {
-            return cached
+        if isShareableFresh {
+            return shareableWindows[windowID]
         }
-        // A window that is missing from a *fresh* snapshot is one ScreenCaptureKit will not offer —
-        // a minimised window, or one on another Space — so enumerating again would answer the same
-        // thing twice. That matters now that such a window is the ordinary case rather than a race:
-        // the enumeration is the most expensive call in this file and every card would pay it.
         await refreshShareableWindows()
         return shareableWindows[windowID]
     }

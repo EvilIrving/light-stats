@@ -69,7 +69,7 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
     /// identifier happens once per icon rather than once per poll.
     private var itemCache: [UInt: DockHoverTarget] = [:]
 
-    private let pollInterval: TimeInterval = 1.0 / 30
+    private let pollInterval: TimeInterval = 1.0 / 12
     /// How far outside the Dock's rectangle still counts as hovering it.
     private let dockSlack: CGFloat = 6
 
@@ -91,8 +91,12 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
     private var presentedPreviewFrame: CGRect?
     private var previousProbe: (point: CGPoint, target: DockHoverTarget?, band: CGRect, time: TimeInterval)?
 
-    /// Injected so tests can drive the decision without a Dock.
-    var pointerLocation: () -> CGPoint = { NSEvent.mouseLocation }
+    /// Injected so tests can drive the decision without a Dock. Reads via CoreGraphics
+    /// so background polling never touches AppKit off the main thread.
+    var pointerLocation: () -> CGPoint = {
+        guard let axPoint = CGEvent(source: nil)?.location else { return .zero }
+        return ScreenGeometryProvider.toCocoa(axPoint)
+    }
     /// Injected so tests can supply a fake Dock.
     lazy var dockProbe: (CGPoint) -> (target: DockHoverTarget?, band: CGRect)? = { [weak self] point in
         self?.probeSystemDock(at: point)
@@ -135,7 +139,7 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
             label: "com.lightstats.dock-hover",
             qos: .utility
         ))
-        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval, leeway: .milliseconds(5))
+        timer.schedule(deadline: .now() + pollInterval, repeating: pollInterval, leeway: .milliseconds(15))
         timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         self.timer = timer
@@ -423,9 +427,11 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
 
     // MARK: - Dock preferences
 
+    private static let cachedDockDefaults = UserDefaults(suiteName: "com.apple.dock") ?? .standard
+
     /// The Dock's edge, from `com.apple.dock`. Defaults to the bottom when unset, which is macOS'
     /// own default.
-    static func dockOrientation(defaults: UserDefaults = UserDefaults(suiteName: "com.apple.dock") ?? .standard) -> DockOrientation {
+    static func dockOrientation(defaults: UserDefaults = cachedDockDefaults) -> DockOrientation {
         let raw = defaults.string(forKey: "orientation") ?? DockOrientation.bottom.rawValue
         return DockOrientation(rawValue: raw) ?? .bottom
     }

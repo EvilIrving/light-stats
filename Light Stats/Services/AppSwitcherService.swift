@@ -286,6 +286,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         let isRunning = running
         let isSuspended = suspended
         let isShowing = session.isShowing
+        let currentPanelFrame = panelFrame
         stateLock.unlock()
         guard isRunning, !isSuspended else { return .pass }
 
@@ -293,7 +294,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         case .keyDown:
             return handleKeyDown(event: event, isShowing: isShowing)
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            return Self.swallowsClick(isShowing: isShowing, panelFrame: panelFrame, point: event.location)
+            return Self.swallowsClick(isShowing: isShowing, panelFrame: currentPanelFrame, point: event.location)
                 ? .swallow : .pass
         case .flagsChanged:
             // Command released: the gesture is over and the selection is committed.

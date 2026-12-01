@@ -178,6 +178,11 @@ nonisolated enum ScreenGeometryProvider {
         CGPoint(x: point.x, y: flipReferenceMaxY() - point.y)
     }
 
+    /// Cocoa-space point from an Accessibility/CoreGraphics point, as `CGEvent.location` reports it.
+    static func toCocoa(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: point.x, y: flipReferenceMaxY() - point.y)
+    }
+
     private static func distance(_ rect: CGRect, _ point: CGPoint) -> CGFloat {
         let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
         let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
