@@ -91,8 +91,8 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
     private var presentedPreviewFrame: CGRect?
     private var previousProbe: (point: CGPoint, target: DockHoverTarget?, band: CGRect, time: TimeInterval)?
 
-    /// Injected so tests can drive the decision without a Dock. Reads via CoreGraphics
-    /// so background polling never touches AppKit off the main thread.
+    /// Injected so tests can drive the decision without a Dock. Reads pointer coordinates via
+    /// CoreGraphics (`CGEvent`) and converts through `ScreenGeometryProvider`'s cached flip.
     var pointerLocation: () -> CGPoint = {
         guard let axPoint = CGEvent(source: nil)?.location else { return .zero }
         return ScreenGeometryProvider.toCocoa(axPoint)

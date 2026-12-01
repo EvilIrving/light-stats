@@ -7,7 +7,7 @@ import AppKit
 import ApplicationServices
 import Foundation
 
-extension WindowSnappingService {
+nonisolated extension WindowSnappingService {
 
     func canPerform(_ target: SnapTarget) -> Bool {
         if case .visibility(let command) = target {
@@ -63,7 +63,7 @@ extension WindowSnappingService {
             }
             let allowed = WindowControlService.canPerform(action, processID: processID)
             snapshot.windowControlResults[action] = allowed
-            menuValidationCache = snapshot
+            storeMenuValidationCache(snapshot)
             return allowed
         }
 
@@ -78,7 +78,7 @@ extension WindowSnappingService {
             }
             let allowed = canRestoreWindow(window)
             snapshot.canRestore = allowed
-            menuValidationCache = snapshot
+            storeMenuValidationCache(snapshot)
             return allowed
         case .action(.minimize):
             return !snapshot.isMinimized
@@ -95,8 +95,17 @@ extension WindowSnappingService {
         }
     }
 
+    private func storeMenuValidationCache(_ snapshot: MenuValidationCache) {
+        menuValidationLock.lock()
+        menuValidationCache = snapshot
+        menuValidationLock.unlock()
+    }
+
     private func menuValidationSnapshot(for processID: pid_t, at now: TimeInterval) -> MenuValidationCache {
-        if let existing = menuValidationCache,
+        menuValidationLock.lock()
+        let existing = menuValidationCache
+        menuValidationLock.unlock()
+        if let existing,
            existing.processID == processID,
            now - existing.capturedAt < Self.menuValidationTTL {
             return existing
@@ -117,7 +126,7 @@ extension WindowSnappingService {
             isMinimized: minimized,
             isSettable: settable
         )
-        menuValidationCache = fresh
+        storeMenuValidationCache(fresh)
         return fresh
     }
 }

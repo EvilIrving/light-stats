@@ -195,7 +195,7 @@ struct OverviewTabView: View {
                 systemMetricColumn(
                     top: {
                         HStack(spacing: 4) {
-                            SpinningFanIcon(rpm: monitor.fanSpeed, isPanelVisible: monitor.popoverVisible)
+                            SpinningFanIcon(rpm: monitor.fanSpeed, isPanelVisible: monitor.visibility.isVisible)
                             Text(monitor.fanSpeed.map { "\($0) RPM" } ?? "—")
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)

@@ -98,7 +98,20 @@ final class SettingsDefaultsTests: XCTestCase {
         XCTAssertEqual(slice.appTheme, settings.appTheme)
         XCTAssertEqual(slice.keepAwakeEnabled, false)
 
+        var unrelatedTriggered = false
+        withObservationTracking {
+            _ = slice.appTheme
+            _ = slice.keepAwakeEnabled
+            _ = slice.enabledAIProviders
+        } onChange: {
+            unrelatedTriggered = true
+        }
+        settings.scrollLines = 7
+        settings.windowManagementEnabled = true
+        XCTAssertFalse(unrelatedTriggered, "Unrelated settings must not invalidate PopoverSettingsSlice")
+
         settings.keepAwakeEnabled = true
+        XCTAssertTrue(unrelatedTriggered)
         XCTAssertTrue(slice.keepAwakeEnabled)
 
         settings.setAIProviderEnabled(.claude, true)

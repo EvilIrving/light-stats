@@ -726,14 +726,18 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    /// Persists the in-progress trend bucket when stopping monitoring (e.g. app quit).
-    func flushPendingTrendBucket() {
+    /// Persists the in-progress trend bucket when stopping monitoring (e.g. app quit),
+    /// waiting briefly so termination does not drop the final bucket.
+    func flushPendingTrendBucket(timeout: TimeInterval = 0.5) {
         guard let accumulator = trendAccumulator else { return }
         let sample = accumulator.aggregatedSample()
         let now = Date()
-        Task.detached(priority: .utility) { [trendStore] in
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) { [trendStore] in
             await trendStore.save(sample, referenceDate: now)
+            semaphore.signal()
         }
+        _ = semaphore.wait(timeout: .now() + timeout)
     }
 
     private func startTrendBucket(with sample: MetricTrendSample) {
