@@ -101,12 +101,13 @@ VS Code 的标签条、Chrome 的标签栏、Slack 的搜索框都长在窗口�
 macOS 15+ 自带：拖窗口到屏幕边缘平铺、绿灯菜单、`Fn+Ctrl+方向键`、以及"填充与排列"多窗口预设。本机相关开关：
 
 ```text
-EnableTilingByEdgeDrag    = 0   （拖到屏幕边缘平铺：关闭）
-EnableTopTilingByEdgeDrag = 0   （拖到菜单栏填充：关闭）
+EnableTilingByEdgeDrag    = 0   （拖到屏幕边缘平铺：Light Stats 关掉）
+EnableTopTilingByEdgeDrag = 0   （拖到菜单栏填充：Light Stats 关掉）
 EnableTiledWindowMargins  = 0
 ```
 
-也就是系统那条**最不容易误判**的路径（拖动窗口本身就是"移动窗口"的意图）当前是关闭状态。
+也就是系统那条**最不容易误判**的路径（拖动窗口本身就是"移动窗口"的意图）由 Light Stats 接管，
+两个开关都由「边缘吸附」这一个选择写入（见 `SnapEdgeOwner`），不再单独暴露给用户。
 
 ### 3.5 生态结论
 
@@ -123,7 +124,9 @@ EnableTiledWindowMargins  = 0
 ### 阶段二（形态调整）
 
 4. **修饰键逃生通道**：按住修饰键时，手势作用在**指针下的窗口**，不看标题栏、不做控件守卫。Electron、无边框、红绿灯被隐藏的窗口因此都能用，且不与 App 内手势争抢。
-5. **暴露系统的边缘拖拽吸附**：让用户能直接看到并打开系统自带的拖到边缘平铺，把手势定位成增强入口而非唯一入口。
+5. **边缘拖拽只能有一个实现者**（已落地，形态与原计划不同）：原本设想是"把系统的两个开关暴露出来"，
+   实测后否掉了 —— 两个开关 + 我们自己的吸附开关，等于要求用户同时理解两套实现。落地形态是一个二选一
+   （`SnapConfiguration.edgeOwner`：Light Stats / macOS 自带），选中侧自动接管，另一侧关掉。
 
 ### 备选（本轮不做，记录备查）
 

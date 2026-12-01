@@ -7,6 +7,9 @@
 
 ## 一、设置页第一屏（截图实测）
 
+> 本页第一节到第六节记录的都是 **Wins 自己的**设置键、默认值与内置数据，不描述我们的实现状态。
+> 我们的现状对照统一在第七节。
+
 | 界面标签 | 设置键 | 实测默认 | 实现要点（来自类型表） |
 |---------|--------|:-------:|---------------------|
 | 开启 Wins，将会在后台运行 | （总开关） | 开 | 关掉后不装任何事件监听 |
@@ -105,21 +108,76 @@
 
 ## 七、我们 vs Wins（现状对照）
 
-| 能力 | Wins | Light Stats 现状 | 差距性质 |
-|------|:----:|----------------|---------|
-| 边缘 / 角 / 三分 / 跨屏 / 最大化 / 还原 / 居中 / 最小化 | 有 | **有**（19 个 action） | 持平 |
-| 拖动到边缘触发 | 有（`SnappingManager` 监听拖动） | **无**（只有标题栏滚动手势） | 缺失 |
-| 拖动预览（footprint） | 有，可关 | 有，但只有 alpha 淡入 | 质感 |
-| 悬浮分屏岛 | 有 | 无 | 缺失 |
-| 自定义布局 / 网格选择器 / 保存位置 | 有 | 无 | 缺失 |
-| 间距（margin） | 有，opt-in | 无 | 缺失 |
-| 排除 App | 有 | 无 | 缺失 |
-| 摇动隐藏其他窗口 | 有 | 无 | 缺失 |
-| 隐藏所有 / 隐藏其他 | 有 | 无 | 缺失 |
-| 台前调度避让 | 有 | 无 | 缺失 |
-| 快捷键可录制 | 有 | 无（6 个硬编码） | 缺失 |
-| Dock 窗口预览（缩略图） | 有（需屏幕录制） | 无 | 需新权限 |
-| Cmd-Tab Plus | 有（需屏幕录制） | 无 | 需新权限 |
-| 调度中心 Pro（关窗/退 App 快捷键） | 有 | 无 | 缺失 |
-| Dock 锁定屏幕 / Dock 反转 / 移动 Dock | 有 | 无 | 与产品定位不符 |
-| 授权 / 更新 | Paddle + Sparkle | 自研 LicenseCodec + UpdateService | **不动** |
+最后核对：**2026-09-15**，依据代码工作树逐条核对，不是凭早期结论推断。
+本次核对的背景：上一版「全部完成」的结论不成立，用户实测后发现多处链路未接、手感不对；
+交互修复的经过与证据在 `07-interaction-repair.md`。
+
+状态口径：
+
+- **对齐** — 能力存在，行为与 Wins 同一意图。
+- **偏离** — 有意用另一种实现达到同一目的，理由写在括号里；不是缺漏。
+- **未做** — 尚未实现。
+- **待实测** — 代码在，但没在真实机器/真实窗口上验证过。
+
+### 7.1 分屏
+
+| 能力 | Wins | 我们 | 状态 |
+|------|:----:|------|:----:|
+| 边缘 / 角 / 三分 / 跨屏 / 最大化 / 还原 / 居中 / 最小化 / 关窗 / 退 App | 有 | 21 个 action（`WindowSnapAction`），全部可在快捷键列表里单独录制 | 对齐 |
+| 拖动到边缘触发 | `SnappingManager` 监听拖动 | `WindowDragMonitorService`（listen-only 鼠标 tap）+ 纯 `SnapZonePolicy` | 对齐 |
+| 边缘分区粒度 | `SnapAreaDetector` + `SnapAreaOption`（逐区域可关）；具体分区数在拆解档案里**未确认** | `SnapEdgeRegionCatalog`：四角 4 + 左右侧边各三段（上中下）4 + 底边五段 5 + 顶部满屏 1 = 14 种落位矩形 | 对齐（我方数字已核对代码） |
+| 拖动预览（footprint） | 有，可关 | 毛玻璃 `NSVisualEffectView`，从被拖窗口矩形生长到目标；换目标连续变形而非重开 | 对齐 |
+| 悬浮分屏岛 | 有 | `SnapIslandController` + 直接可投放的布局窗格（无需先选布局） | 对齐 |
+| 自定义布局 / 网格选择器 / 保存位置 | 有 | 8×8 编辑器：多区域、移动、缩放、删除、撤销、编辑已有布局；保存位置有创建入口 | 对齐 |
+| 间距（margin） | 有，opt-in | `SnapMargins`，同时作用于落位与触发区；无间距时才走系统菜单项 | 对齐 |
+| 排除 App | 有，默认排除 35 个 | 内置风险清单（可关）+ 用户列表；Wins 的 35 个改成「推荐清单，一键添加」 | 偏离（默认排除 Chrome/Finder 会让功能看起来是坏的） |
+| 移动策略链（Standard / Quantized / BestEffort / Centering） | 四条 | `WindowPlacementAdjustment`：按实际接受的尺寸校正外侧边缘；不可缩放窗口改为居中 | 部分（不是四条具名链） |
+| 系统分屏已施加边距的观测（`isApplyingMarginFromSystem`） | 观测后不叠加 | 首次开启时关掉系统边缘拖拽一次，并常驻冲突提示 + 一键修正 | 偏离（一套手势不该有两个实现） |
+| 台前调度避让（`respectStageManager`） | 有，默认开 | 无 | **未做** |
+
+### 7.2 窗口可见性与快捷键
+
+| 能力 | Wins | 我们 | 状态 |
+|------|:----:|------|:----:|
+| 隐藏所有 / 隐藏其他窗口 | 逐窗口快照后还原 | `WindowVisibilityService`，`NSRunningApplication.hide()`，只还原自己隐藏的 | 偏离（还原后的叠放顺序由 macOS 决定） |
+| 摇动窗口隐藏其他窗口 | 有，默认开 | `DragShakeDetector`（纯函数，假时钟可测），默认开 | 对齐 |
+| 快捷键可录制 | 有 | 21 个动作 + 3 个可见性命令 + 自定义区域；`KeyComboRecorder` | 对齐 |
+| 调度中心 Pro（关窗 / 退 App） | 有，默认关 | `closeWindow` / `quitApplication` action，无默认快捷键，走正常关闭/退出请求 | 对齐（同样默认不绑） |
+| 逐子系统日志开关（`*VerboseLog`） | 每个子系统一个，默认关 | 无，只有统一的 `DiagnosticLogService` | **未做** |
+| `EventMonitor` 统一封装 | 有 | 无，仍是各处手写 monitor | **未做** |
+
+### 7.3 Dock 与切换器
+
+| 能力 | Wins | 我们 | 状态 |
+|------|:----:|------|:----:|
+| 窗口列表 | **没有菜单栏图标** | 菜单栏「窗口 ▸」子菜单：聚焦 / 最小化 / 关闭 | 超出 Wins |
+| Dock 悬停预览（缩略图） | 有，默认开，需屏幕录制 | `DockHoverMonitorService`（30 Hz 轮询）+ ScreenCaptureKit；无权限时仍可用，只是没有画面 | 对齐 |
+| 预览里“有哪些窗口” | 每个 Dock 图标的窗口 = 该 App 的 AX 窗口列表（`DockItemWindow.axUiElement` + `cgWindowId`），再过子角色白名单等三层过滤 | `WindowListService`（AX 窗口 + 同一套 `SnapWindowEligibility`）∪ `WindowPreviewMerge`（补上 AX 看不见、但自己带标题的 WindowServer 窗口） | 对齐（本机实测：微信 9→2、Chrome 9→3、Xcode 2→1，全系统 49→21 个窗口而 App 数不变） |
+| Cmd-Tab Plus | 有，默认开 | 窗口级切换器，`⌘` 松开提交；无权限时用标题降级 | 对齐 |
+| Dock 窗口反转（`enableFlickDock`） | 有，默认关 | **已实现**：`DockClickPolicy`（纯决策 + 点/拖判别）+ `DockClickService`（被动 NSEvent 监视）+ `WindowMinimizeService`（AX 最小化/还原），默认开 | 对齐（有差异，见 `docs/dock-click-collapse.md`） |
+| Dock 锁定屏幕 | 有，未启用 | 无 | 未做（与产品定位不符） |
+| 把 Dock 移到鼠标所在显示器 | 有 | 无 | 未做（与产品定位不符） |
+
+### 7.4 明确超出 Wins 的地方
+
+不是对齐项，记下来以免以后被当成「和 Wins 不一致」而改回去。
+
+- **真三等分**：Wins 的 "Thirds" 其实是 2/3 + 1/3；我们三种三分之一都有。
+- **8 个内置布局**（Wins 4 个），且内置布局之外的区域可直接保存为位置。
+- **菜单栏窗口列表**：Wins 是 prefpane-only，没有菜单栏图标。
+- **屏幕录制三态模型**：`granted / denied / requiresRestart`，Wins 只有 granted / not。
+- **Reduce Motion 贯穿**：预览、岛、动画驱动都读同一个开关。
+
+### 7.5 与 Wins 一起跑会互相盖掉
+
+用户机器上 Wins 与本产品可能同时在跑，且 Wins 的 `edgeSnap` 默认开。
+两套实现争同一次拖动时**后完成的那一个生效**，结果与 bug 不可区分。
+`SnapConflictDetector` 会点名正在运行的同类工具，设置页也只做提示与一键关闭系统自带边缘拖拽，
+**不会**去关第三方 App 的开关。单独验收时必须先关掉另一方的边缘分屏。
+
+### 7.6 授权 / 更新（不动）
+
+| 能力 | Wins | 我们 | 状态 |
+|------|:----:|------|:----:|
+| 授权 | Paddle | 自研 `LicenseCodec` + `LicenseValidator`（离线 Ed25519） | **不动** |
+| 更新 | Sparkle | `UpdateService` + R2 通道 + GitHub 回退 | **不动** |
