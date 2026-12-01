@@ -16,7 +16,7 @@ nonisolated struct DiskIOStats: Sendable, Equatable {
     static let zero = DiskIOStats(readMBs: 0, writeMBs: 0)
 }
 
-enum DiskInfo {
+nonisolated enum DiskInfo {
 
     struct Info {
         let total: UInt64

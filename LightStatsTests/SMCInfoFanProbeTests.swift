@@ -82,6 +82,58 @@ final class SMCInfoFanProbeTests: XCTestCase {
         XCTAssertEqual(fields["attempts"], .privateValue(.array([])))
     }
 
+    func testFanProbeCacheRetainsOnlyNoFanKeys() {
+        let cache = SMCInfo.FanProbeCache()
+        XCTAssertNil(cache.cachedProbe())
+
+        let unreadable = SMCInfo.FanProbe(
+            rpm: nil,
+            reasonCode: SMCInfo.FanReason.fanKeysUnreadable,
+            fanCountFromSMC: 1,
+            keys: []
+        )
+        cache.record(unreadable)
+        XCTAssertNil(cache.cachedProbe(), "transient or regression read failures must stay uncached")
+
+        let fanless = SMCInfo.FanProbe(
+            rpm: nil,
+            reasonCode: SMCInfo.FanReason.noFanKeys,
+            fanCountFromSMC: nil,
+            keys: [SMCInfo.FanKeyProbe(key: "FNum", outcome: .missing, value: nil)]
+        )
+        cache.record(fanless)
+        XCTAssertEqual(cache.cachedProbe(), fanless)
+
+        let liveReading = SMCInfo.FanProbe(
+            rpm: 1_800,
+            reasonCode: SMCInfo.FanReason.valueRead,
+            fanCountFromSMC: 1,
+            keys: []
+        )
+        cache.record(liveReading)
+        XCTAssertNil(cache.cachedProbe(), "a live fan reading must clear any prior fanless cache")
+    }
+
+    func testSystemCollectorsExecuteOffMainThread() async {
+        let ranOffMain = await Task.detached(priority: .userInitiated) {
+            let cpu = CPUInfo()
+            cpu.warmup()
+            _ = cpu.getCPUUsage()
+            _ = cpu.getPerCoreUsage()
+            _ = CPUInfo.getLoadAverage()
+            _ = cpu.getCoreTopology()
+            _ = MemoryInfo.getDetailedMemoryInfo()
+            _ = DiskInfo.getDiskInfo()
+            let net = NetworkInfo()
+            _ = net.getNetworkStats()
+            _ = GPUInfo.getGPUUsage()
+            _ = SMCInfo.getCPUTemperatureProbe()
+            _ = SMCInfo.getFanProbe()
+            return !Thread.isMainThread
+        }.value
+        XCTAssertTrue(ranOffMain, "system collectors must execute synchronously on background executors")
+    }
+
     // MARK: - Helpers
 
     private func floatBytes(_ value: Float) -> [UInt8] {

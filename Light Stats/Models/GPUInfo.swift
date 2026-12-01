@@ -8,7 +8,7 @@
 import Foundation
 import IOKit
 
-enum GPUInfo {
+nonisolated enum GPUInfo {
 
     /// GPU 探测的原因码（写进诊断日志，支持报告据此解释「为什么没有 GPU 读数」）。
     enum GPUReason {

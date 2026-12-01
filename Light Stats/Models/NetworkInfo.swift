@@ -7,7 +7,7 @@
 
 import Foundation
 
-final class NetworkInfo: @unchecked Sendable {
+nonisolated final class NetworkInfo: @unchecked Sendable {
 
     private var previousBytes: (sent: UInt64, received: UInt64) = (0, 0)
     private var previousTime: Date = Date()

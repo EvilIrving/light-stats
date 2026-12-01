@@ -10,18 +10,20 @@ import IOKit
 
 /// SMC access for temperature and fan speed
 /// Based on AppleSMC.kext interface - struct size must be exactly 80 bytes
-enum SMCInfo {
+nonisolated enum SMCInfo {
 
-    // SMC connection (persistent across reads)
-    private static var conn: io_connect_t = 0
+    // SMC connection (persistent across reads, guarded by connLock)
+    nonisolated(unsafe) private static var conn: io_connect_t = 0
     /// Serialises open/close/invalidate so concurrent reads cannot race connection state.
     private static let connLock = NSLock()
 
-    // Temperature cache for stability (with thread safety)
+    // Temperature cache for stability (guarded by temperatureLock)
     private static let temperatureLock = NSLock()
-    private static var _cachedTemperature: Double?
-    private static var _cacheTimestamp: Date?
+    nonisolated(unsafe) private static var _cachedTemperature: Double?
+    nonisolated(unsafe) private static var _cacheTimestamp: Date?
     private static let maxCacheAge: TimeInterval = 10  // 10 seconds
+
+    static let fanProbeCache = FanProbeCache()
 
     // MARK: - Probe results
 

@@ -8,7 +8,7 @@
 import Foundation
 
 /// Memory pressure level from kern.memorystatus_vm_pressure_level
-enum MemoryPressureLevel: Int {
+nonisolated enum MemoryPressureLevel: Int, Sendable {
     case normal = 1
     case warning = 2
     case critical = 4
@@ -22,7 +22,7 @@ enum MemoryPressureLevel: Int {
     }
 }
 
-enum MemoryInfo {
+nonisolated enum MemoryInfo {
 
     struct Info {
         let total: UInt64

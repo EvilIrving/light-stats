@@ -115,21 +115,21 @@ private actor MonitorSampler {
     private lazy var selfMonitoringService = SelfMonitoringService()
     private var previousHealth: HealthScore?
 
-    private func getCPUInfo() async -> CPUInfo {
+    private func getCPUInfo() -> CPUInfo {
         if let cpuInfo {
             return cpuInfo
         }
-        let info = await MainActor.run { CPUInfo() }
-        await info.warmup()
+        let info = CPUInfo()
+        info.warmup()
         cpuInfo = info
         return info
     }
 
-    private func getNetworkInfo() async -> NetworkInfo {
+    private func getNetworkInfo() -> NetworkInfo {
         if let networkInfo {
             return networkInfo
         }
-        let info = await MainActor.run { NetworkInfo() }
+        let info = NetworkInfo()
         networkInfo = info
         return info
     }
@@ -141,8 +141,8 @@ private actor MonitorSampler {
                  exitCacheTTL: TimeInterval,
                  healthToggles: HealthScoreService.DimensionToggles,
                  selfMonitoringSessionID: String?) async -> SystemSnapshot {
-        let cpuInfo = await getCPUInfo()
-        let networkInfo = await getNetworkInfo()
+        let cpuInfo = getCPUInfo()
+        let networkInfo = getNetworkInfo()
 
         // 进程榜仅在弹窗打开且到达节流间隔时采集；否则跳过 `ps -A`，本轮置 nil 保留旧值。
         async let topProcesses: [TopProcess]? = collectTopProcesses
@@ -155,17 +155,17 @@ private actor MonitorSampler {
         // 电池采集走 actor，与其它采集并行。
         async let batteryResult = powerService.current()
 
-        let cpuUsage = await cpuInfo.getCPUUsage()
-        let coreUsages = await cpuInfo.getPerCoreUsage()
-        let loadAverage = await CPUInfo.getLoadAverage()
-        let coreTopology = await cpuInfo.getCoreTopology()
+        let cpuUsage = cpuInfo.getCPUUsage()
+        let coreUsages = cpuInfo.getPerCoreUsage()
+        let loadAverage = CPUInfo.getLoadAverage()
+        let coreTopology = cpuInfo.getCoreTopology()
 
-        let memoryInfo = await MemoryInfo.getMemoryInfo()
-        let diskInfo = await DiskInfo.getDiskInfo()
-        let networkStats = await networkInfo.getNetworkStats()
-        let gpuUsage = await GPUInfo.getGPUUsage()
-        let cpuTemperature = await SMCInfo.getCPUTemperature()
-        let fanProbe = await SMCInfo.getFanProbe()
+        let detailedMemory = MemoryInfo.getDetailedMemoryInfo()
+        let diskInfo = DiskInfo.getDiskInfo()
+        let networkStats = networkInfo.getNetworkStats()
+        let gpuUsage = GPUInfo.getGPUUsage()
+        let cpuTemperature = SMCInfo.getCPUTemperature()
+        let fanProbe = SMCInfo.getFanProbe()
         let fanSpeed = fanProbe.rpm
         let hasFanHardware = FanHardwarePolicy.shouldShowSurfaces(reasonCode: fanProbe.reasonCode)
 
@@ -180,7 +180,6 @@ private actor MonitorSampler {
         let exitNode = await exitNodeResult
         let route = classifyRoute(proxy: proxyConfig, exit: exitNode)
         let battery = await batteryResult
-        let detailedMemory = MemoryInfo.getDetailedMemoryInfo()
         let thermalState = ProcessInfo.processInfo.thermalState
         let rawHealth = HealthScoreService.compute(
             cpu: cpuUsage.total,
@@ -213,9 +212,9 @@ private actor MonitorSampler {
             loadAverage: loadAverage,
             topCPUProcesses: await topProcesses,
             gpuUsage: gpuUsage,
-            memoryUsage: memoryInfo.usagePercent,
-            memoryUsed: memoryInfo.used,
-            memoryTotal: memoryInfo.total,
+            memoryUsage: detailedMemory.usagePercent,
+            memoryUsed: detailedMemory.used,
+            memoryTotal: detailedMemory.total,
             memoryPressure: detailedMemory.pressureLevel,
             swapUsed: detailedMemory.swapUsed,
             swapActivityMBs: swapActivityMBs,
