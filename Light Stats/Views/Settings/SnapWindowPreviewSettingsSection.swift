@@ -17,13 +17,26 @@ import SwiftUI
 struct SnapWindowPreviewSettingsSection: View {
 
     @ObservedObject var settings: SettingsManager
+    @ObservedObject private var featureFlags = FeatureFlagStore.shared
 
     @State private var authorization: ScreenRecordingAuthorization = .denied
     /// Filled in by the notice's button: the guide's flight starts where the user clicked.
     @State private var guideAnchor: CGRect = .zero
 
+    private var showsThumbnails: Bool {
+        featureFlags.isEnabled(.windowThumbnails)
+    }
+
+    private var showsDockPreview: Bool {
+        featureFlags.isEnabled(.dockHoverPreview)
+    }
+
+    private var showsCommandTab: Bool {
+        featureFlags.isEnabled(.commandTabSwitcher)
+    }
+
     var body: some View {
-        if SnapWindowPreviewPolicy.hasAvailableSurface {
+        if showsThumbnails || showsDockPreview || showsCommandTab {
             previews
         }
     }
@@ -32,14 +45,18 @@ struct SnapWindowPreviewSettingsSection: View {
         SettingsSection("settings.snap.previews".localized) {
             VStack(alignment: .leading, spacing: 10) {
                 SettingsGroup {
-                    SettingsRow(
-                        "settings.snap.thumbnails".localized,
-                        subtitle: "settings.snap.thumbnails.hint".localized
-                    ) {
-                        SettingsToggle(isOn: thumbnailsBinding)
+                    if showsThumbnails {
+                        SettingsRow(
+                            "settings.snap.thumbnails".localized,
+                            subtitle: "settings.snap.thumbnails.hint".localized
+                        ) {
+                            SettingsToggle(isOn: thumbnailsBinding)
+                        }
                     }
-                    if SnapWindowPreviewPolicy.isAvailable(.dockPreview) {
-                        rowDivider()
+                    if showsDockPreview {
+                        if showsThumbnails {
+                            rowDivider()
+                        }
                         SettingsRow(
                             "settings.snap.dockPreview".localized,
                             subtitle: "settings.snap.dockPreview.hint".localized
@@ -47,29 +64,33 @@ struct SnapWindowPreviewSettingsSection: View {
                             SettingsToggle(isOn: $settings.windowSnap.isDockPreviewEnabled)
                         }
                     }
-                    rowDivider()
-                    SettingsRow(
-                        "settings.snap.commandTab".localized,
-                        subtitle: "settings.snap.commandTab.hint".localized
-                    ) {
-                        SettingsToggle(isOn: $settings.windowSnap.isCommandTabPlusEnabled)
-                    }
-                    if settings.windowSnap.isCommandTabPlusEnabled {
-                        rowDivider()
+                    if showsCommandTab {
+                        if showsThumbnails || showsDockPreview {
+                            rowDivider()
+                        }
                         SettingsRow(
-                            "settings.snap.switcherMode".localized,
-                            subtitle: "settings.snap.switcherMode.hint".localized
+                            "settings.snap.commandTab".localized,
+                            subtitle: "settings.snap.commandTab.hint".localized
                         ) {
-                            switcherModePicker
+                            SettingsToggle(isOn: $settings.windowSnap.isCommandTabPlusEnabled)
+                        }
+                        if settings.windowSnap.isCommandTabPlusEnabled {
+                            rowDivider()
+                            SettingsRow(
+                                "settings.snap.switcherMode".localized,
+                                subtitle: "settings.snap.switcherMode.hint".localized
+                            ) {
+                                switcherModePicker
+                            }
                         }
                     }
                 }
 
-                if settings.windowSnap.isWindowThumbnailsEnabled, authorization != .authorized {
+                if showsThumbnails, settings.windowSnap.isWindowThumbnailsEnabled, authorization != .authorized {
                     screenRecordingNotice
                 }
 
-                if settings.windowSnap.isCommandTabPlusEnabled {
+                if showsCommandTab, settings.windowSnap.isCommandTabPlusEnabled {
                     Text("settings.snap.commandTab.warning".localized)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)

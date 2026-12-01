@@ -55,6 +55,14 @@ final class FeatureFlagStoreTests: XCTestCase {
         XCTAssertEqual(SnapWindowPreviewPolicy.Surface.dockPreview.featureFlag, .dockHoverPreview)
     }
 
+    func testReadOverridesSkipsDefaultMatchingValues() {
+        defaults.set(true, forKey: FeatureFlag.dockHoverPreview.storageKey)
+        defaults.set(true, forKey: FeatureFlag.windowThumbnails.storageKey)
+
+        let overrides = FeatureFlagStore.readOverrides(from: defaults)
+        XCTAssertEqual(overrides, [.dockHoverPreview: true])
+    }
+
     func testLicenseManagerSupportsGenericFeatureUnlockCheck() {
         let settings = SettingsManager(defaults: defaults, proGiftEnabled: false)
         Self.retainedSettings.append(settings)

@@ -21,8 +21,9 @@ struct LabsSettingsSection: View {
     }
 
     private var visibleFlags: [FeatureFlag] {
-        FeatureFlag.allCases.filter {
-            $0.isVisibleInLabs(isDebugBuild: isDebugBuild, includeBetaUpdates: settings.includeBetaUpdates)
+        FeatureFlag.allCases.filter { flag in
+            flag.isVisibleInLabs(isDebugBuild: isDebugBuild, includeBetaUpdates: settings.includeBetaUpdates)
+                || featureFlags.hasOverride(flag)
         }
     }
 

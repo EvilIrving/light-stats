@@ -21,6 +21,7 @@ final class FeatureFlagStore: ObservableObject {
     private let syncsSharedSnapshot: Bool
 
     private struct SharedSnapshot: Sendable {
+        var initialized = false
         var overrides: [String: Bool] = [:]
     }
 
@@ -29,12 +30,7 @@ final class FeatureFlagStore: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.syncsSharedSnapshot = defaults === UserDefaults.standard
-        var loaded: [FeatureFlag: Bool] = [:]
-        for flag in FeatureFlag.allCases {
-            if let value = defaults.object(forKey: flag.storageKey) as? Bool, value != flag.defaultEnabled {
-                loaded[flag] = value
-            }
-        }
+        let loaded = Self.readOverrides(from: defaults)
         self.overrides = loaded
         if syncsSharedSnapshot {
             Self.publishSharedOverrides(loaded)
@@ -96,18 +92,40 @@ final class FeatureFlagStore: ObservableObject {
 
     nonisolated static func isEnabledSnapshot(_ flag: FeatureFlag) -> Bool {
         sharedSnapshot.withLock { state in
-            state.overrides[flag.rawValue] ?? flag.defaultEnabled
+            ensureHydrated(&state)
+            return state.overrides[flag.rawValue] ?? flag.defaultEnabled
         }
     }
 
     nonisolated static func nonDefaultOverridesSnapshot() -> [String: Bool] {
-        sharedSnapshot.withLock(\.overrides)
+        sharedSnapshot.withLock { state in
+            ensureHydrated(&state)
+            return state.overrides
+        }
+    }
+
+    nonisolated static func readOverrides(from defaults: UserDefaults) -> [FeatureFlag: Bool] {
+        var loaded: [FeatureFlag: Bool] = [:]
+        for flag in FeatureFlag.allCases {
+            if let value = defaults.object(forKey: flag.storageKey) as? Bool, value != flag.defaultEnabled {
+                loaded[flag] = value
+            }
+        }
+        return loaded
+    }
+
+    nonisolated private static func ensureHydrated(_ state: inout SharedSnapshot) {
+        guard !state.initialized else { return }
+        let loaded = readOverrides(from: .standard)
+        state.overrides = Dictionary(uniqueKeysWithValues: loaded.map { ($0.key.rawValue, $0.value) })
+        state.initialized = true
     }
 
     private static func publishSharedOverrides(_ overrides: [FeatureFlag: Bool]) {
         let mapped = Dictionary(uniqueKeysWithValues: overrides.map { ($0.key.rawValue, $0.value) })
         sharedSnapshot.withLock { state in
             state.overrides = mapped
+            state.initialized = true
         }
     }
 }
