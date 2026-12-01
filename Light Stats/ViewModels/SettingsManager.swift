@@ -237,6 +237,7 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         enabledAIProviders = next
         let key = Self.aiMonitorEnabledKey(for: id)
         defaults.set(enabled, forKey: key)
+        syncPopoverSliceIfInitialized()
         DiagnosticLogService.record(category: "settings", action: "changed", fields: ["key": key, "value": String(enabled)])
     }
     /// 自动续期 5h 窗口（warmup）。默认关闭（opt-in），仅在对应 provider 监控开启时才有意义。
@@ -251,8 +252,8 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     @Published var appLanguage: AppLanguage {
         didSet {
             save(appLanguage.rawValue, for: .appLanguage)
-            Task { @MainActor in
-                LocalizationManager.shared.setLanguage(appLanguage)
+            if defaults === UserDefaults.standard {
+                LocalizationManager.shared.applyLanguage(appLanguage)
             }
         }
     }
@@ -332,7 +333,9 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     @Published var finderMenuEnabled: Bool {
         didSet {
             save(finderMenuEnabled, for: .finderMenuEnabled)
-            FinderMenuShared.setEnabled(finderMenuEnabled)
+            if defaults === UserDefaults.standard {
+                FinderMenuShared.setEnabled(finderMenuEnabled)
+            }
         }
     }
     /// 保持唤醒：默认关闭（opt-in）。开 → 阻止空闲息屏；插电且无外接屏时挂虚拟屏以支持合盖。
@@ -367,6 +370,47 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     /// 用户「忽略此版本」记录的 tag，自动检查时跳过该版本（手动检查仍会提示）。
     @Published var lastIgnoredVersion: String {
         didSet { save(lastIgnoredVersion, for: .lastIgnoredVersion) }
+    }
+
+    lazy var popoverSlice = PopoverSettingsSlice(
+        appTheme: appTheme,
+        themeAppearance: themeAppearance(for: appTheme),
+        keepAwakeEnabled: keepAwakeEnabled,
+        useColorIndicator: useColorIndicator,
+        displayBrightnessControlEnabled: displayBrightnessControlEnabled,
+        temperatureUnit: temperatureUnit,
+        enabledAIProviders: enabledAIProviders,
+        exitNodeDetectionEnabled: exitNodeDetectionEnabled
+    )
+
+    private var hasInitializedPopoverSlice = false
+
+    func toggleKeepAwake() {
+        keepAwakeEnabled.toggle()
+    }
+
+    private func syncPopoverSliceIfInitialized() {
+        guard hasInitializedPopoverSlice else { return }
+        let nextAppearance = themeAppearance(for: appTheme)
+        if popoverSlice.appTheme != appTheme { popoverSlice.appTheme = appTheme }
+        if popoverSlice.themeAppearance != nextAppearance { popoverSlice.themeAppearance = nextAppearance }
+        if popoverSlice.keepAwakeEnabled != keepAwakeEnabled { popoverSlice.keepAwakeEnabled = keepAwakeEnabled }
+        if popoverSlice.useColorIndicator != useColorIndicator { popoverSlice.useColorIndicator = useColorIndicator }
+        if popoverSlice.displayBrightnessControlEnabled != displayBrightnessControlEnabled {
+            popoverSlice.displayBrightnessControlEnabled = displayBrightnessControlEnabled
+        }
+        if popoverSlice.temperatureUnit != temperatureUnit { popoverSlice.temperatureUnit = temperatureUnit }
+        if popoverSlice.enabledAIProviders != enabledAIProviders {
+            popoverSlice.enabledAIProviders = enabledAIProviders
+        }
+        if popoverSlice.exitNodeDetectionEnabled != exitNodeDetectionEnabled {
+            popoverSlice.exitNodeDetectionEnabled = exitNodeDetectionEnabled
+        }
+    }
+
+    func popoverSettingsSlice() -> PopoverSettingsSlice {
+        hasInitializedPopoverSlice = true
+        return popoverSlice
     }
 
     // MARK: - Singleton
@@ -607,9 +651,11 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         activationCode = defaults.string(forKey: Key.activationCode.rawValue)
         lastIgnoredVersion = defaults.string(forKey: Key.lastIgnoredVersion.rawValue) ?? ""
 
-        // 所有存储属性初始化完成后，把 Finder 菜单开关初值镜像进 App Group 容器，
-        // 确保沙盒扩展冷启动即读到正确状态。
-        FinderMenuShared.setEnabled(finderMenuEnabled)
+        // Only mirror to the shared App Group container for the real UserDefaults store so
+        // isolated unit-test instances never mutate the host machine's Finder extension state.
+        if defaults === UserDefaults.standard {
+            FinderMenuShared.setEnabled(finderMenuEnabled)
+        }
     }
 
     // MARK: - Validation
@@ -683,11 +729,30 @@ private extension SettingsManager {
             action: "changed",
             fields: ["key": key.rawValue, "value": loggedValue]
         )
-        // 延迟执行以避免在视图更新过程中修改状态
-        Task { @MainActor in
-            ensureAtLeastOneItem()
+        if Self.popoverRelevantKeys.contains(key) {
+            syncPopoverSliceIfInitialized()
+        }
+        if Self.statusBarItemKeys.contains(key) {
+            // 延迟执行以避免在视图更新过程中修改状态
+            Task { @MainActor in
+                ensureAtLeastOneItem()
+            }
         }
     }
+
+    private static let statusBarItemKeys: Set<Key> = [
+        .showLogo, .showCPU, .showGPU, .showMemory, .showDisk,
+        .showNetwork, .showFan, .showBattery, .showHealth
+    ]
+
+    private static let popoverRelevantKeys: Set<Key> = [
+        .appTheme, .filmLightFlow, .filmGrainEnabled,
+        .barLightFlow, .barGrainEnabled,
+        .noirLightFlow, .noirGrainEnabled,
+        .keepAwakeEnabled, .useColorIndicator,
+        .displayBrightnessControlEnabled, .temperatureUnit,
+        .exitNodeDetectionEnabled
+    ]
 
     /// What goes into the diagnostic journal for a preference change.
     ///

@@ -85,7 +85,24 @@ final class SettingsDefaultsTests: XCTestCase {
         let originalEnabled = FinderMenuShared.isEnabled()
         defer { FinderMenuShared.setEnabled(originalEnabled) }
         XCTAssertFalse(freshSettings().finderMenuEnabled)
-        XCTAssertFalse(FinderMenuShared.isEnabled())
+        XCTAssertEqual(
+            FinderMenuShared.isEnabled(),
+            originalEnabled,
+            "Isolated SettingsManager(defaults:) must not overwrite host App Group state"
+        )
+    }
+
+    func testPopoverSettingsSliceTracksPopoverKeysOnly() {
+        let settings = freshSettings()
+        let slice = settings.popoverSettingsSlice()
+        XCTAssertEqual(slice.appTheme, settings.appTheme)
+        XCTAssertEqual(slice.keepAwakeEnabled, false)
+
+        settings.keepAwakeEnabled = true
+        XCTAssertTrue(slice.keepAwakeEnabled)
+
+        settings.setAIProviderEnabled(.claude, true)
+        XCTAssertTrue(slice.enabledAIProviders.contains(.claude))
     }
 
     func testWindowManagementDefaultsOff() {

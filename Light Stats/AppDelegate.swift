@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     let settings: SettingsManager
     private let monitor: SystemMonitor
-    private let displayControlManager: DisplayControlManager
+    let displayControlManager: DisplayControlManager
     let appMemoryManager: AppMemoryManager
     let scrollService: ScrollReversing
     let windowSnappingService: WindowSnappingService
@@ -51,9 +51,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     let windowSnapHotKeyService: WindowSnapHotKeyControlling
     let titlebarGestureService: TitlebarGestureControlling
     private let activationPolicyService = ActivationPolicyService()
-    private let findMouseCoordinator: FindMouseCoordinator
-    private let defaultInputSourceCoordinator: DefaultInputSourceCoordinator
-    private let panelHotKeyService: PanelHotKeyControlling
+    let featureRegistry = RuntimeFeatureRegistry()
+    let findMouseCoordinator: FindMouseCoordinator
+    let defaultInputSourceCoordinator: DefaultInputSourceCoordinator
+    let panelHotKeyService: PanelHotKeyControlling
     static let windowMenuActions: [(tag: Int, action: WindowSnapAction)] = [
         (1, .leftHalf), (2, .rightHalf), (3, .topHalf), (4, .bottomHalf), (5, .topLeft), (6, .topRight),
         (7, .bottomLeft), (8, .bottomRight), (9, .leftThird), (10, .leftTwoThirds), (11, .centerThird),
@@ -120,15 +121,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // 最后一个窗口关掉再退回纯菜单栏状态。
         activationPolicyService.start()
 
-        // 启动时按当前设置同步一次（推送配置 + 决定是否启动 tap）。
-        syncScrollService()
-        syncWindowControlServices()
-        findMouseCoordinator.start()
-        defaultInputSourceCoordinator.start()
-        syncPanelHotKeyService()
-        syncFinderMenuService()
-        syncKeepAwakeService()
-        displayControlManager.setEnabled(settings.displayBrightnessControlEnabled)
+        registerRuntimeFeatures()
+        featureRegistry.startAll()
         // 启动即发布一次本地化标题，确保扩展冷启动就能读到当前语言的菜单文案。
         FinderMenuHostService.shared.publishLabels()
 
@@ -561,22 +555,11 @@ extension AppDelegate {
     }
 
     @objc private func handleAppDidBecomeActive() {
-        if currentScrollConfig().isActive, !scrollService.isRunning {
-            scrollService.updateConfig(currentScrollConfig())
-            _ = scrollService.start()
-        }
-        findMouseCoordinator.retryIfNeeded()
         refreshWindowThumbnailAuthorization()
-        syncPanelHotKeyService()
-        syncWindowControlServices()
-        displayControlManager.applicationDidBecomeActive()
-        if settings.finderMenuEnabled {
-            syncFinderMenuService()
-            FinderMenuConfigStore.shared.refreshExtensionStatus()
-        }
+        featureRegistry.handleAppDidBecomeActive()
     }
 
-    private func currentScrollConfig() -> ScrollConfig {
+    func currentScrollConfig() -> ScrollConfig {
         ScrollConfig(
             reverseVertical: settings.scrollReverseEnabled,
             reverseHorizontal: settings.scrollReverseHorizontalEnabled,
@@ -588,7 +571,7 @@ extension AppDelegate {
     }
 
     /// 窗口管理总开关统一驱动：开 → 图标 + 快捷键 + 手势全起；关 → 三者一起停。
-    private func syncWindowControlServices() {
+    func syncWindowControlServices() {
         if settings.windowManagementEnabled {
             ensureWindowControlsStatusItem()
             startWindowSnapHotKeysOrPrompt()
@@ -620,7 +603,7 @@ extension AppDelegate {
 
     /// 同步滚动服务：热更新配置；按「垂直∨水平反转∨关闭加速度」决定 tap 起停。步长倍率
     /// 与触控板开关依附于这些主开关 —— 仅在 tap 运行时生效，单独调整不会启动 tap。
-    private func syncScrollService() {
+    func syncScrollService() {
         let config = currentScrollConfig()
         scrollService.updateConfig(config)
         if config.isActive {
@@ -650,7 +633,7 @@ extension AppDelegate {
         AccessibilityPermission.presentSettingsAlert(title: title, message: message)
     }
 
-    private func syncKeepAwakeService() {
+    func syncKeepAwakeService() {
         if settings.keepAwakeEnabled {
             KeepAwakeService.shared.start()
         } else {
@@ -658,7 +641,7 @@ extension AppDelegate {
         }
     }
 
-    private func syncPanelHotKeyService(announceFailure: Bool = false) {
+    func syncPanelHotKeyService(announceFailure: Bool = false) {
         if settings.cleanupPanelHotKeyEnabled {
             if panelHotKeyService.start(hotKey: settings.cleanupPanelHotKey) { return }
             guard announceFailure else { return }
@@ -673,7 +656,7 @@ extension AppDelegate {
         }
     }
 
-    private func syncFinderMenuService() {
+    func syncFinderMenuService() {
         FinderMenuShared.setEnabled(settings.finderMenuEnabled)
         if settings.finderMenuEnabled {
             FinderMenuHostService.shared.publishLabels()
@@ -688,24 +671,9 @@ extension AppDelegate {
         monitor.flushPendingTrendBucket()
         monitor.stopMonitoring()
         appMemoryManager.stopMonitoring()
-        displayControlManager.stop()
         AIUsageMonitor.shared.stop()
         UsageWarmupManager.shared.stopAll()
-        scrollService.stop()
-        windowSnapHotKeyService.stop()
-        titlebarGestureService.stop()
-        windowDragMonitorService.stop()
-        snapIslandController.dismissImmediately()
-        windowSnapPreview.dismissImmediately()
-        dockHoverMonitor.stop()
-        dockPreviewController.dismissImmediately()
-        appSwitcherService.stop()
-        appSwitcherController.dismissImmediately()
-        findMouseCoordinator.stop()
-        panelHotKeyService.stop()
-        defaultInputSourceCoordinator.stop()
-        FinderMenuHostService.shared.stop()
-        KeepAwakeService.shared.stop()
+        featureRegistry.stopAll()
         SMCInfo.shutdown()
     }
 }

@@ -272,6 +272,7 @@ actor DiagnosticReportService {
             "accessibilityTrusted": AccessibilityPermission.isTrusted(),
             "screenRecordingGranted": ScreenRecordingPermission.isGranted,
             "displayCount": Int(displayCount),
+            "features": RuntimeFeatureRegistry.runningStatusSnapshot(),
             "eventTapDisables": EventTapDiagnostics.snapshot(),
             "axCommandQueue": [
                 "commandCount": axMetrics.commandCount,
