@@ -78,9 +78,12 @@ final class DiagnosticLogServiceTests: XCTestCase {
     }
 
     func testPrivacyFilterRedactsSecretsAndPersonalData() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
         let fields = DiagnosticLogService.sanitized([
             "secret": .secret,
-            "stderr": .privateValue("Bearer abc.def user@example.com \(NSHomeDirectory()) sk-abcdefgh12345678")
+            "stderr": .privateValue(
+                "Bearer abc.def user@example.com \(NSHomeDirectory()) sk-abcdefgh12345678 \(jwt) Cookie: sid=xyz123 password=hunter2"
+            )
         ])
 
         XCTAssertEqual(fields["secret"], .secret)
@@ -91,6 +94,79 @@ final class DiagnosticLogServiceTests: XCTestCase {
         XCTAssertFalse(stderr.contains("user@example.com"))
         XCTAssertFalse(stderr.contains(NSHomeDirectory()))
         XCTAssertFalse(stderr.contains("sk-abcdefgh12345678"))
+        XCTAssertFalse(stderr.contains("eyJhbGciOiJIUzI1NiJ9"))
+        XCTAssertFalse(stderr.contains("xyz123"))
+        XCTAssertFalse(stderr.contains("hunter2"))
+    }
+
+    func testJournalPolicyBoundsDynamicStateEntries() {
+        let policy = DiagnosticJournalPolicy(
+            sampleInterval: 45,
+            stateHeartbeatInterval: 3600,
+            maximumStateEntries: 64
+        )
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        for index in 0..<1_000 {
+            _ = policy.allowsState(
+                category: "WindowPlacement",
+                action: "message",
+                identity: "window-\(index)-rect-(\(index),0,100,100)",
+                fingerprint: "fp-\(index)",
+                at: base.addingTimeInterval(TimeInterval(index))
+            )
+        }
+
+        XCTAssertLessThanOrEqual(policy.stateEntryCount, 64)
+        XCTAssertGreaterThan(policy.stateEntryCount, 0)
+    }
+
+    func testRecordPersistsMillisecondTimestampSequenceAndCorrelationID() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = makeService(directory: directory)
+        let first = DiagnosticLogService.Record(
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000.125),
+            level: .info,
+            category: "windowManagement",
+            action: "dragStarted",
+            fields: [:],
+            correlationID: "drag-42"
+        )
+        let second = DiagnosticLogService.Record(
+            timestamp: Date(timeIntervalSince1970: 1_700_000_000.375),
+            level: .info,
+            category: "windowManagement",
+            action: "dragDropped",
+            fields: [:],
+            correlationID: "drag-42"
+        )
+
+        await service.append(first)
+        await service.append(second)
+        await service.close()
+
+        let file = try XCTUnwrap(try FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: nil
+        ).first)
+        let lines = try String(contentsOf: file, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(lines.count, 2)
+        let decodedFirst = try JSONDecoder.withISO8601Dates.decode(
+            DiagnosticLogService.Record.self,
+            from: Data(lines[0].utf8)
+        )
+        let decodedSecond = try JSONDecoder.withISO8601Dates.decode(
+            DiagnosticLogService.Record.self,
+            from: Data(lines[1].utf8)
+        )
+        XCTAssertEqual(decodedFirst.timestampMs, 1_700_000_000_125)
+        XCTAssertEqual(decodedSecond.timestampMs, 1_700_000_000_375)
+        XCTAssertEqual(decodedFirst.correlationID, "drag-42")
+        XCTAssertEqual(decodedSecond.correlationID, "drag-42")
+        let firstSeq = try XCTUnwrap(decodedFirst.sequence)
+        let secondSeq = try XCTUnwrap(decodedSecond.sequence)
+        XCTAssertLessThan(firstSeq, secondSeq)
     }
 
     func testSampleBackpressureDoesNotDependOnCategorySuffix() {

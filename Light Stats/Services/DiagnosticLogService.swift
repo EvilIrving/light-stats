@@ -92,6 +92,9 @@ actor DiagnosticLogService {
         let eventVersion: Int
         let sessionID: String
         let timestamp: Date
+        let timestampMs: Int64?
+        let sequence: UInt64?
+        let correlationID: String?
         let level: Level
         let category: String
         let action: String
@@ -104,16 +107,35 @@ actor DiagnosticLogService {
             action: String,
             fields: [String: Field],
             eventVersion: Int = 1,
-            sessionID: String = DiagnosticLogService.sessionID
+            sessionID: String = DiagnosticLogService.sessionID,
+            sequence: UInt64? = DiagnosticSequenceCounter.next(),
+            correlationID: String? = nil
         ) {
             schemaVersion = 3
             self.eventVersion = eventVersion
             self.sessionID = sessionID
             self.timestamp = timestamp
+            self.timestampMs = Int64(timestamp.timeIntervalSince1970 * 1_000)
+            self.sequence = sequence
+            self.correlationID = correlationID
             self.level = level
             self.category = category
             self.action = action
             self.fields = fields
+        }
+
+        func withSanitizedFields() -> Record {
+            Record(
+                timestamp: timestamp,
+                level: level,
+                category: category,
+                action: action,
+                fields: DiagnosticLogService.sanitized(fields),
+                eventVersion: eventVersion,
+                sessionID: sessionID,
+                sequence: sequence,
+                correlationID: correlationID
+            )
         }
     }
 
@@ -172,6 +194,8 @@ actor DiagnosticLogService {
     private let configuration: Configuration
     private let encoder: JSONEncoder
     private let fileManager: FileManager
+    private let dayFormatter: DateFormatter
+    private var directoryPrepared = false
     private var currentDay: String?
     private var currentHandle: FileHandle?
     private var lastCleanupAt: Date = .distantPast
@@ -183,6 +207,12 @@ actor DiagnosticLogService {
         encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .iso8601)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        dayFormatter = formatter
     }
 
     /// Test seam: reset sample, state-change, and heartbeat throttle state.
@@ -197,17 +227,20 @@ actor DiagnosticLogService {
         level: Level = .info,
         category: String,
         action: String,
-        fields: [String: Field] = [:]
+        fields: [String: Field] = [:],
+        correlationID: String? = nil
     ) {
-        let record = Record(
-            timestamp: Date(),
-            level: level,
-            category: category,
-            action: action,
-            fields: sanitized(fields)
+        enqueue(
+            Record(
+                timestamp: Date(),
+                level: level,
+                category: category,
+                action: action,
+                fields: fields,
+                correlationID: correlationID
+            ),
+            kind: .important
         )
-        guard buffer.enqueue(record, kind: .important) else { return }
-        Task { await shared.drain() }
     }
 
     nonisolated static func recordSample(
@@ -215,17 +248,18 @@ actor DiagnosticLogService {
         action: String,
         fields: [String: Field] = [:]
     ) {
-        let cleaned = sanitized(fields)
-        guard policy.allowsSample(category: category, action: action, at: Date()) else { return }
-        let record = Record(
-            timestamp: Date(),
-            level: .info,
-            category: category,
-            action: action,
-            fields: cleaned
+        let now = Date()
+        guard policy.allowsSample(category: category, action: action, at: now) else { return }
+        enqueue(
+            Record(
+                timestamp: now,
+                level: .info,
+                category: category,
+                action: action,
+                fields: fields
+            ),
+            kind: .sample
         )
-        guard buffer.enqueue(record, kind: .sample) else { return }
-        Task { await shared.drain() }
     }
 
     /// Writes the first observed state, every state change, and a sparse heartbeat while unchanged.
@@ -235,17 +269,28 @@ actor DiagnosticLogService {
         action: String,
         identity: String = "default",
         fingerprint: String? = nil,
-        fields: [String: Field] = [:]
+        fields: [String: Field] = [:],
+        correlationID: String? = nil
     ) {
-        let cleaned = sanitized(fields)
+        let now = Date()
         guard policy.allowsState(
             category: category,
             action: action,
             identity: identity,
-            fingerprint: fingerprint ?? canonicalString(cleaned),
-            at: Date()
+            fingerprint: fingerprint ?? canonicalString(fields),
+            at: now
         ) else { return }
-        record(level: level, category: category, action: action, fields: cleaned)
+        enqueue(
+            Record(
+                timestamp: now,
+                level: level,
+                category: category,
+                action: action,
+                fields: fields,
+                correlationID: correlationID
+            ),
+            kind: .important
+        )
     }
 
     /// Standard collector diagnostic. Missing data is explicit instead of collapsing into nil.
@@ -258,6 +303,15 @@ actor DiagnosticLogService {
         source: String,
         fields: [String: Field] = [:]
     ) {
+        let now = Date()
+        let fingerprint = "\(status.rawValue)|\(reasonCode)|\(source)"
+        guard policy.allowsState(
+            category: "probe",
+            action: operation,
+            identity: identity ?? component,
+            fingerprint: fingerprint,
+            at: now
+        ) else { return }
         var payload = fields
         payload["component"] = .publicValue(component)
         payload["status"] = .publicValue(status.rawValue)
@@ -268,13 +322,15 @@ actor DiagnosticLogService {
         case .degraded, .unavailable, .unsupported: .warning
         case .failure: .error
         }
-        recordState(
-            level: level,
-            category: "probe",
-            action: operation,
-            identity: identity ?? component,
-            fingerprint: "\(status.rawValue)|\(reasonCode)|\(source)",
-            fields: payload
+        enqueue(
+            Record(
+                timestamp: now,
+                level: level,
+                category: "probe",
+                action: operation,
+                fields: payload
+            ),
+            kind: .important
         )
     }
 
@@ -289,6 +345,7 @@ actor DiagnosticLogService {
             category: category,
             action: "message",
             identity: message,
+            fingerprint: message,
             fields: ["message": .privateValue(message)]
         )
     }
@@ -303,17 +360,43 @@ actor DiagnosticLogService {
         action: String,
         identity: String,
         interval: TimeInterval,
-        fields: [String: Field] = [:]
+        fields: [String: Field] = [:],
+        correlationID: String? = nil
     ) {
-        let cleaned = sanitized(fields)
+        let now = Date()
         guard let suppressed = policy.throttledCount(
             category: category,
             action: action,
             identity: identity,
             interval: interval,
-            at: Date()
+            at: now
         ) else { return }
-        record(level: level, category: category, action: action, fields: throttledFields(cleaned, suppressed: suppressed))
+        enqueue(
+            Record(
+                timestamp: now,
+                level: level,
+                category: category,
+                action: action,
+                fields: throttledFields(fields, suppressed: suppressed),
+                correlationID: correlationID
+            ),
+            kind: .important
+        )
+    }
+
+    /// Best-effort synchronous flush used on process termination so final lifecycle events reach disk.
+    nonisolated static func flushSync(timeout: TimeInterval = 0.5) {
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await shared.flush()
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + timeout)
+    }
+
+    nonisolated private static func enqueue(_ record: Record, kind: DiagnosticRecordBuffer.Kind) {
+        guard buffer.enqueue(record, kind: kind) else { return }
+        Task.detached(priority: .utility) { await shared.drain() }
     }
 
     /// Payload of a throttled record: the original fields plus how many identical
@@ -352,22 +435,42 @@ actor DiagnosticLogService {
 
     func drain() {
         while let batch = Self.buffer.nextBatch() {
-            for record in batch {
-                append(record)
-            }
+            appendBatch(batch)
         }
     }
 
     func append(_ record: Record) {
-        guard !isClosed else { return }
+        appendBatch([record])
+    }
+
+    private func appendBatch(_ batch: [Record]) {
+        guard !isClosed, !batch.isEmpty else { return }
         do {
             try prepareDirectory()
-            try cleanUpIfNeeded(referenceDate: record.timestamp)
-            try rotateIfNeeded(for: record.timestamp)
-            var data = try encoder.encode(record)
-            data.append(0x0A)
-            try currentHandle?.write(contentsOf: data)
+            var pendingData = Data()
+            for rawRecord in batch {
+                let record = rawRecord.withSanitizedFields()
+                let day = dayFormatter.string(from: record.timestamp)
+                let needsCleanup = record.timestamp.timeIntervalSince(lastCleanupAt) >= Self.cleanupInterval
+                if currentDay != day || currentHandle == nil || needsCleanup {
+                    if !pendingData.isEmpty {
+                        try currentHandle?.write(contentsOf: pendingData)
+                        pendingData.removeAll(keepingCapacity: true)
+                    }
+                    if needsCleanup {
+                        try cleanUp(referenceDate: record.timestamp)
+                    }
+                    try rotateIfNeeded(for: day)
+                }
+                let encoded = try encoder.encode(record)
+                pendingData.append(encoded)
+                pendingData.append(0x0A)
+            }
+            if !pendingData.isEmpty {
+                try currentHandle?.write(contentsOf: pendingData)
+            }
         } catch {
+            directoryPrepared = false
             Self.systemLog.error("Diagnostic write failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -434,22 +537,18 @@ actor DiagnosticLogService {
         )
     }
 
-    private func cleanUpIfNeeded(referenceDate: Date) throws {
-        guard referenceDate.timeIntervalSince(lastCleanupAt) >= Self.cleanupInterval else { return }
-        try cleanUp(referenceDate: referenceDate)
-    }
-
     private func prepareDirectory() throws {
+        guard !directoryPrepared else { return }
         try fileManager.createDirectory(
             at: configuration.directory,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
         try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.directory.path)
+        directoryPrepared = true
     }
 
-    private func rotateIfNeeded(for date: Date) throws {
-        let day = Self.dayString(date)
+    private func rotateIfNeeded(for day: String) throws {
         guard currentDay != day || currentHandle == nil else { return }
         try closeCurrentFile()
         let url = configuration.directory.appendingPathComponent("diagnostics-v3-\(day).jsonl")
@@ -470,10 +569,11 @@ actor DiagnosticLogService {
     }
 
     private func closeCurrentFile() throws {
-        try currentHandle?.synchronize()
-        try currentHandle?.close()
+        let handle = currentHandle
         currentHandle = nil
         currentDay = nil
+        try handle?.synchronize()
+        try handle?.close()
     }
 
     private func diagnosticFiles() throws -> [DiagnosticFile] {
@@ -524,15 +624,6 @@ actor DiagnosticLogService {
         }
     }
 
-    nonisolated private static func dayString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .iso8601)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
-    }
-
     private struct DiagnosticFile {
         let url: URL
         let modifiedAt: Date
@@ -540,13 +631,29 @@ actor DiagnosticLogService {
     }
 }
 
+private nonisolated enum DiagnosticSequenceCounter {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var value: UInt64 = 0
+
+    static func next() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        value &+= 1
+        return value
+    }
+}
+
 /// Process-wide semantic rate control. Events are never severity-filtered.
 /// Samples use a fixed cadence; states write on change plus a sparse heartbeat;
 /// throttled events write the first occurrence plus at most one per interval.
+/// All internal tables are bounded so dynamic message identities cannot leak memory.
 nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
     private let lock = NSLock()
     private var sampleInterval: TimeInterval
     private var stateHeartbeatInterval: TimeInterval
+    private let maximumSampleEntries: Int
+    private let maximumStateEntries: Int
+    private let maximumThrottledEntries: Int
     private var lastSampleAt: [String: Date] = [:]
     private var lastStateAt: [String: Date] = [:]
     private var lastStateFingerprint: [String: String] = [:]
@@ -555,10 +662,20 @@ nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
 
     init(
         sampleInterval: TimeInterval = DiagnosticLogService.defaultSampleInterval,
-        stateHeartbeatInterval: TimeInterval = DiagnosticLogService.defaultStateHeartbeatInterval
+        stateHeartbeatInterval: TimeInterval = DiagnosticLogService.defaultStateHeartbeatInterval,
+        maximumSampleEntries: Int = 128,
+        maximumStateEntries: Int = 512,
+        maximumThrottledEntries: Int = 256
     ) {
         self.sampleInterval = sampleInterval
         self.stateHeartbeatInterval = stateHeartbeatInterval
+        self.maximumSampleEntries = max(maximumSampleEntries, 8)
+        self.maximumStateEntries = max(maximumStateEntries, 8)
+        self.maximumThrottledEntries = max(maximumThrottledEntries, 8)
+    }
+
+    var stateEntryCount: Int {
+        lock.withLock { lastStateFingerprint.count }
     }
 
     func reset(
@@ -583,6 +700,9 @@ nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
         if let last = lastSampleAt[key], date.timeIntervalSince(last) < sampleInterval {
             return false
         }
+        if lastSampleAt[key] == nil, lastSampleAt.count >= maximumSampleEntries {
+            evictOldest(from: &lastSampleAt, limit: maximumSampleEntries)
+        }
         lastSampleAt[key] = date
         return true
     }
@@ -598,6 +718,12 @@ nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
         defer { lock.unlock() }
         let key = "\(category).\(action).\(identity)"
         if lastStateFingerprint[key] != fingerprint {
+            if lastStateFingerprint[key] == nil, lastStateFingerprint.count >= maximumStateEntries {
+                let evicted = evictOldest(from: &lastStateAt, limit: maximumStateEntries)
+                for staleKey in evicted {
+                    lastStateFingerprint.removeValue(forKey: staleKey)
+                }
+            }
             lastStateFingerprint[key] = fingerprint
             lastStateAt[key] = date
             return true
@@ -626,9 +752,25 @@ nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
             throttledSuppressed[key] = suppressed + 1
             return nil
         }
+        if lastThrottledAt[key] == nil, lastThrottledAt.count >= maximumThrottledEntries {
+            let evicted = evictOldest(from: &lastThrottledAt, limit: maximumThrottledEntries)
+            for staleKey in evicted {
+                throttledSuppressed.removeValue(forKey: staleKey)
+            }
+        }
         lastThrottledAt[key] = date
         throttledSuppressed[key] = 0
         return suppressed
+    }
+
+    @discardableResult
+    private func evictOldest(from timestamps: inout [String: Date], limit: Int) -> [String] {
+        let removeCount = max(1, limit / 4)
+        let oldest = timestamps.sorted { $0.value < $1.value }.prefix(removeCount).map(\.key)
+        for key in oldest {
+            timestamps.removeValue(forKey: key)
+        }
+        return oldest
     }
 }
 
@@ -726,12 +868,22 @@ nonisolated final class DiagnosticRecordBuffer: @unchecked Sendable {
 }
 
 nonisolated private enum SensitiveLogFilter {
-    private static let patterns = [
-        "(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*",
-        "(?i)\\bsk-[A-Za-z0-9_-]{8,}\\b",
-        "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b",
-        "(?i)(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token)[\\s:=\"']+[^\\s,;]+"
-    ]
+    private static let homeDirectory = NSHomeDirectory()
+    private static let compiledRegexes: [NSRegularExpression] = {
+        var rawPatterns = [
+            "(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*",
+            "(?i)\\bsk-[A-Za-z0-9_-]{8,}\\b",
+            "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b",
+            "(?i)(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token|cookie|session[_-]?token|password|client[_-]?secret)[\\s:=\"']+[^\\s,;]+",
+            "\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b"
+        ]
+        let userName = NSUserName()
+        if userName.count >= 3 {
+            let escaped = NSRegularExpression.escapedPattern(for: userName)
+            rawPatterns.append("\\b\(escaped)\\b")
+        }
+        return rawPatterns.compactMap { try? NSRegularExpression(pattern: $0) }
+    }()
 
     static func sanitize(_ value: DiagnosticLogService.Value) -> DiagnosticLogService.Value {
         switch value {
@@ -743,13 +895,10 @@ nonisolated private enum SensitiveLogFilter {
     }
 
     private static func sanitize(_ value: String) -> String {
-        var result = value.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-        for pattern in patterns {
-            result = result.replacingOccurrences(
-                of: pattern,
-                with: "<redacted>",
-                options: .regularExpression
-            )
+        var result = value.replacingOccurrences(of: homeDirectory, with: "~")
+        for regex in compiledRegexes {
+            let range = NSRange(result.startIndex..<result.endIndex, in: result)
+            result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "<redacted>")
         }
         return result
     }
