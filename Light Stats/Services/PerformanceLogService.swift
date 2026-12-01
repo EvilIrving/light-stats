@@ -7,8 +7,16 @@
 //
 
 import Foundation
+import os
 
 actor PerformanceLogService {
+    private struct PendingRecord: Sendable {
+        let timestamp: Date
+        let sessionID: String
+        let action: String
+        let fields: [String: DiagnosticLogService.Field]
+    }
+
     private struct Record: Codable, Sendable {
         let schemaVersion: Int
         let timestamp: Date
@@ -46,6 +54,7 @@ actor PerformanceLogService {
     private let dayFormatter: DateFormatter
     private let directory: URL
     private let maximumBytes: UInt64
+    nonisolated private let pendingRecords = OSAllocatedUnfairLock<[PendingRecord]>(initialState: [])
     private var directoryPrepared = false
     private var currentDay: String?
     private var currentHandle: FileHandle?
@@ -72,21 +81,41 @@ actor PerformanceLogService {
         sessionID: String,
         fields: [String: DiagnosticLogService.Field]
     ) {
-        let capturedAt = Date()
-        Task.detached(priority: .utility) {
-            await shared.append(
-                action: action,
-                sessionID: sessionID,
-                fields: fields,
-                timestamp: capturedAt
-            )
-        }
+        shared.enqueue(action: action, sessionID: sessionID, fields: fields, timestamp: Date())
     }
 
     nonisolated static func flushSync(timeout: TimeInterval = 0.5) {
+        shared.flushSync(timeout: timeout)
+    }
+
+    /// Synchronously buffers a record before scheduling background I/O so an immediate
+    /// `flushSync()` cannot overtake pending `.utility` writes on app termination.
+    nonisolated func enqueue(
+        action: String,
+        sessionID: String,
+        fields: [String: DiagnosticLogService.Field],
+        timestamp: Date = Date()
+    ) {
+        let entry = PendingRecord(
+            timestamp: timestamp,
+            sessionID: sessionID,
+            action: action,
+            fields: fields
+        )
+        let shouldSchedule = pendingRecords.withLock { queue -> Bool in
+            queue.append(entry)
+            return queue.count == 1
+        }
+        guard shouldSchedule else { return }
+        Task.detached(priority: .utility) {
+            await self.drainPending()
+        }
+    }
+
+    nonisolated func flushSync(timeout: TimeInterval = 0.5) {
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
-            await shared.flush()
+            await self.flush()
             semaphore.signal()
         }
         _ = semaphore.wait(timeout: .now() + timeout)
@@ -98,6 +127,7 @@ actor PerformanceLogService {
         fields: [String: DiagnosticLogService.Field],
         timestamp: Date = Date()
     ) {
+        drainPending()
         let record = Record(
             timestamp: timestamp,
             sessionID: sessionID,
@@ -108,10 +138,32 @@ actor PerformanceLogService {
     }
 
     func flush() {
+        drainPending()
         do {
             try currentHandle?.synchronize()
         } catch {
             Self.logger.error("Performance recording flush failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func drainPending() {
+        while true {
+            let batch = pendingRecords.withLock { queue -> [PendingRecord] in
+                guard !queue.isEmpty else { return [] }
+                let drained = queue
+                queue.removeAll(keepingCapacity: true)
+                return drained
+            }
+            guard !batch.isEmpty else { return }
+            for item in batch {
+                let record = Record(
+                    timestamp: item.timestamp,
+                    sessionID: item.sessionID,
+                    action: item.action,
+                    fields: DiagnosticLogService.sanitized(item.fields)
+                )
+                append(record)
+            }
         }
     }
 

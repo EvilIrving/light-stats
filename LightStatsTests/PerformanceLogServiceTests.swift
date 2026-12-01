@@ -55,4 +55,28 @@ final class PerformanceLogServiceTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: older.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: newer.path))
     }
+
+    func testFlushSyncDrainsPendingEnqueuedRecordsDeterministically() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let service = PerformanceLogService(directory: directory)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+        for index in 0..<5 {
+            service.enqueue(
+                action: "sampled",
+                sessionID: "session-flush",
+                fields: ["index": .privateValue(.integer(Int64(index)))],
+                timestamp: now.addingTimeInterval(TimeInterval(index))
+            )
+        }
+        service.flushSync(timeout: 2.0)
+
+        let file = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first
+        )
+        let lines = try String(contentsOf: file, encoding: .utf8)
+            .split(separator: "\n")
+        XCTAssertEqual(lines.count, 5)
+    }
 }
