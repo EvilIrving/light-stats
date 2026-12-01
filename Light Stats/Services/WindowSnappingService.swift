@@ -198,6 +198,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         canPerform(.action(action))
     }
 
+    let menuValidationLock = NSLock()
     var menuValidationCache: MenuValidationCache?
 
     var hiddenApplicationCount: Int { visibility.hiddenCount }
