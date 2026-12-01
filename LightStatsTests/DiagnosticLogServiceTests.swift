@@ -399,6 +399,36 @@ final class DiagnosticLogServiceTests: XCTestCase {
         XCTAssertTrue(filename.hasSuffix(".zip"))
     }
 
+    func testEventTapDiagnosticsCountsDisablesByTapAndReason() {
+        EventTapDiagnostics.resetForTesting()
+        defer { EventTapDiagnostics.resetForTesting() }
+
+        EventTapDiagnostics.recordDisabled(tap: "windowDrag", type: .tapDisabledByTimeout)
+        EventTapDiagnostics.recordDisabled(tap: "windowDrag", type: .tapDisabledByTimeout)
+        EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: .tapDisabledByUserInput)
+
+        let counts = EventTapDiagnostics.snapshot()
+        XCTAssertEqual(counts["windowDrag|timeout"], 2)
+        XCTAssertEqual(counts["appSwitcher|userInput"], 1)
+    }
+
+    func testAXCommandQueueTracksCommandCountAndSlowCommands() {
+        let queue = AXCommandQueue()
+        let result = queue.sync { 42 }
+        XCTAssertEqual(result, 42)
+
+        let afterFast = queue.metricsSnapshot()
+        XCTAssertEqual(afterFast.commandCount, 1)
+        XCTAssertEqual(afterFast.slowCommandCount, 0)
+        XCTAssertEqual(afterFast.pendingCount, 0)
+
+        queue.sync { Thread.sleep(forTimeInterval: 0.17) }
+        let afterSlow = queue.metricsSnapshot()
+        XCTAssertEqual(afterSlow.commandCount, 2)
+        XCTAssertEqual(afterSlow.slowCommandCount, 1)
+        XCTAssertGreaterThanOrEqual(afterSlow.maxExecMs, 150)
+    }
+
     private func makeService(directory: URL, maximumBytes: UInt64 = 1_024) -> DiagnosticLogService {
         DiagnosticLogService(configuration: .init(
             directory: directory,

@@ -371,6 +371,7 @@ final class ScrollDirectionService: ScrollReversing {
     /// 事件始终处理；连续事件（触控板/Magic Mouse）仅在 includeTrackpad 开启时处理。
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            EventTapDiagnostics.recordDisabled(tap: "scrollDirection", type: type)
             reEnableTapIfNeeded()
             return Unmanaged.passUnretained(event)
         }

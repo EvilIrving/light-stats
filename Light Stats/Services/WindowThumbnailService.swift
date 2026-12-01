@@ -34,7 +34,7 @@ actor WindowThumbnailService {
         var capturedAt: TimeInterval
     }
 
-    private let logger = AppLogger(category: "WindowThumbnails")
+    private let logger = AppLogger(category: "WindowThumbnails", mirrorsToJournal: false)
 
     /// Thumbnails of a live window age: a page scrolls, a video plays. Long enough that hovering
     /// back and forth is free, short enough that the picture is not obviously stale.

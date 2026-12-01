@@ -36,7 +36,7 @@ final class UpdateManager: ObservableObject {
     private let attempts: UpdateAttemptService
     @Published private(set) var isInstalling = false
     private(set) var downloadPage: URL?
-    private let logger = AppLogger(category: "UpdateManager")
+    private let logger = AppLogger(category: "UpdateManager", mirrorsToJournal: false)
     private(set) var window: NSWindow?
     private var windowDelegate: UpdateWindowDelegate?
 

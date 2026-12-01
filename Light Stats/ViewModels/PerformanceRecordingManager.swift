@@ -65,6 +65,7 @@ final class PerformanceRecordingManager: ObservableObject {
     }
 
     func openRecordings() {
+        PerformanceLogService.flushSync()
         let directory = PerformanceLogService.recordingsDirectoryURL
         do {
             try FileManager.default.createDirectory(
@@ -107,6 +108,9 @@ final class PerformanceRecordingManager: ObservableObject {
         lastSampleAt = nil
         isRecording = false
         clearPersistedSession()
+        Task.detached(priority: .utility) {
+            await PerformanceLogService.shared.flush()
+        }
     }
 
     private func clearPersistedSession() {

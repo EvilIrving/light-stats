@@ -275,6 +275,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     private func handle(type: CGEventType, event: CGEvent) -> Disposition {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: type)
             cancelIfActive()
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)

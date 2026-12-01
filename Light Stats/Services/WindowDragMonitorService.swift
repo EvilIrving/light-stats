@@ -271,6 +271,7 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            EventTapDiagnostics.recordDisabled(tap: "windowDrag", type: type)
             cancelDrag()
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)

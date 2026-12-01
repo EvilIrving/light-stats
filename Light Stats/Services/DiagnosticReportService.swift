@@ -7,6 +7,7 @@
 //  the journal, and the bounded local journal itself, in one ZIP archive.
 //
 
+import CoreGraphics
 import Darwin
 import Foundation
 
@@ -79,7 +80,6 @@ actor DiagnosticReportService {
                 fan: SMCInfo.getFanProbe(forceRefresh: true),
                 gpu: GPUInfo.getGPUUsageProbe()
             )
-            await DiagnosticLogService.shared.flush()
         } else {
             capabilities = capabilityObject(
                 battery: nil,
@@ -88,6 +88,10 @@ actor DiagnosticReportService {
                 fan: .notCollected,
                 gpu: .notCollected
             )
+        }
+
+        if journalDirectory == DiagnosticLogService.diagnosticsDirectoryURL {
+            await DiagnosticLogService.shared.flush()
         }
 
         let fileManager = FileManager.default
@@ -255,6 +259,26 @@ actor DiagnosticReportService {
                 "utilizationPercent": optionalJSONValue(gpu.usage),
                 "reasonCode": gpu.reasonCode,
                 "selectedKey": optionalJSONValue(gpu.selectedKey)
+            ],
+            "runtime": runtimeDiagnosticsObject()
+        ]
+    }
+
+    private func runtimeDiagnosticsObject() -> [String: Any] {
+        let axMetrics = AXCommandQueue.shared.metricsSnapshot()
+        var displayCount: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &displayCount)
+        return [
+            "accessibilityTrusted": AccessibilityPermission.isTrusted(),
+            "screenRecordingGranted": ScreenRecordingPermission.isGranted,
+            "displayCount": Int(displayCount),
+            "eventTapDisables": EventTapDiagnostics.snapshot(),
+            "axCommandQueue": [
+                "commandCount": axMetrics.commandCount,
+                "slowCommandCount": axMetrics.slowCommandCount,
+                "maxWaitMs": axMetrics.maxWaitMs,
+                "maxExecMs": axMetrics.maxExecMs,
+                "pendingCount": axMetrics.pendingCount
             ]
         ]
     }
