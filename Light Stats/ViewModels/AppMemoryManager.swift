@@ -111,12 +111,14 @@ final class AppMemoryManager: ObservableObject {
 
     private func scheduleTimer(interval: TimeInterval) {
         timer?.invalidate()
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let scheduled = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated {
                 self.queueUpdate()
             }
         }
+        scheduled.tolerance = interval * 0.1
+        timer = scheduled
     }
 
     private func queueUpdate() {
@@ -144,18 +146,26 @@ final class AppMemoryManager: ObservableObject {
     }
 
     private func updateRunningAppsInternal() async {
-        // Step 1: Collect all process memory rows; filtering/aggregation happens after attribution.
+        // Step 1: Collect process memory, launchd job table, and detailed memory off MainActor.
         let topProcesses = await processService.getTopMemoryProcesses(count: 0)
+        guard !Task.isCancelled else { return }
+
+        let registry = launchdJobRegistry
+        let (launchdTable, detailedInfo) = await Task.detached(priority: .userInitiated) {
+            (registry.snapshotTable(), MemoryInfo.getDetailedMemoryInfo())
+        }.value
         guard !Task.isCancelled else { return }
 
         // Step 2: Get running GUI apps for icons and bundle identifiers
         let workspace = NSWorkspace.shared
         let guiApps = workspace.runningApplications
 
-        let built = buildAppGroups(guiApps: guiApps, topProcesses: topProcesses)
-        let detailedInfo = MemoryInfo.getDetailedMemoryInfo()
+        let built = buildAppGroups(
+            guiApps: guiApps,
+            topProcesses: topProcesses,
+            launchdTable: launchdTable
+        )
 
-        objectWillChange.send()
         runningApps = built.apps
         pinnedRunningApps = built.pinnedMembers
         allTopProcesses = topProcesses
@@ -376,9 +386,12 @@ final class AppMemoryManager: ObservableObject {
         return ChildProcessDisplayPolicy.orderedMembers(members, ownerPID: app.id)
     }
 
+    private var installedOwnerCache: [String: BackgroundOwnerPolicy.Owner] = [:]
+
     private func buildAppGroups(
         guiApps: [NSRunningApplication],
-        topProcesses: [TopProcessInfo]
+        topProcesses: [TopProcessInfo],
+        launchdTable: [String: String]
     ) -> (apps: [AppGroup], pinnedMembers: [AppGroup]) {
         let monitoredApps = buildMonitoredAppCandidates(from: guiApps)
         var monitoredByKey: [String: MonitoredAppCandidate] = [:]
@@ -431,7 +444,10 @@ final class AppMemoryManager: ObservableObject {
                 processBundleInfo,
                 processName: ChildProcessDisplayPolicy.executableName(forCommand: process.command)
             ) {
-                backgroundAccumulator.add(process, owner: backgroundOwner(for: process))
+                backgroundAccumulator.add(
+                    process,
+                    owner: backgroundOwner(for: process, launchdTable: launchdTable)
+                )
             }
         }
 
@@ -458,16 +474,24 @@ final class AppMemoryManager: ObservableObject {
     /// A background process is attributed through the applications that are installed, not only the
     /// ones that are running: a helper's executable lives inside its application bundle, and a
     /// privileged helper names its product in its launchd job label.
-    private func backgroundOwner(for process: TopProcessInfo) -> BackgroundOwnerPolicy.Owner? {
-        let label = launchdJobRegistry.label(forProgramPath: process.command)
+    private func backgroundOwner(
+        for process: TopProcessInfo,
+        launchdTable: [String: String]
+    ) -> BackgroundOwnerPolicy.Owner? {
+        let label = launchdTable[process.command]
         return BackgroundOwnerPolicy.owner(for: process, launchdLabel: label) { bundleIdentifier in
+            if let cached = installedOwnerCache[bundleIdentifier] {
+                return cached
+            }
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
             else { return nil }
             let name = FileManager.default.displayName(atPath: url.path)
-            return BackgroundOwnerPolicy.Owner(
+            let owner = BackgroundOwnerPolicy.Owner(
                 key: bundleIdentifier,
                 name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name
             )
+            installedOwnerCache[bundleIdentifier] = owner
+            return owner
         }
     }
 

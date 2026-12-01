@@ -306,14 +306,14 @@ extension AppDelegate {
         switch menuItem.action {
         case #selector(performWindowMenuAction(_:)):
             guard let action = action(for: menuItem.tag), let processID = targetApplicationPID() else { return false }
-            return windowSnappingService.canPerform(action, forApplication: processID)
+            return windowSnappingService.canPerformForMenu(.action(action), forApplication: processID)
         case #selector(performVisibilityMenuAction(_:)):
             guard let box = menuItem.representedObject as? VisibilityCommandBox else { return false }
             return windowSnappingService.canPerform(.visibility(box.command))
         case #selector(performLayoutMenuAction(_:)):
             guard let box = menuItem.representedObject as? SnapTargetBox,
                   let processID = targetApplicationPID() else { return false }
-            return windowSnappingService.canPerform(box.target, forApplication: processID)
+            return windowSnappingService.canPerformForMenu(box.target, forApplication: processID)
         case #selector(focusListedWindow(_:)), #selector(toggleListedWindowMinimized(_:)), #selector(closeListedWindow(_:)):
             return menuItem.representedObject is ListedWindowBox
         default:

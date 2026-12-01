@@ -685,6 +685,7 @@ extension AppDelegate {
 
     func stopRuntimeServices() {
         statusBarView?.stopFanAnimation()
+        monitor.flushPendingTrendBucket()
         monitor.stopMonitoring()
         appMemoryManager.stopMonitoring()
         displayControlManager.stop()

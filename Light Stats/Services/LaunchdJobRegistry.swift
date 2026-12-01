@@ -49,13 +49,19 @@ nonisolated final class LaunchdJobRegistry: @unchecked Sendable {
 
     /// The job label whose program is `path`, or `nil` when no installed job starts that program.
     func label(forProgramPath path: String) -> String? {
+        snapshotTable()[path]
+    }
+
+    /// Returns a point-in-time copy of `program path -> label`, rescanning only when a
+    /// watched directory's modification timestamp changed.
+    func snapshotTable() -> [String: String] {
         lock.lock()
         defer { lock.unlock() }
         if needsScan() {
             labelsByProgramPath = Self.labelTable(in: directories)
             scannedStamps = currentStamps()
         }
-        return labelsByProgramPath[path]
+        return labelsByProgramPath
     }
 
     private func needsScan() -> Bool {

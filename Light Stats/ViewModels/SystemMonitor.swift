@@ -741,7 +741,6 @@ final class SystemMonitor: ObservableObject {
             startTrendBucket(with: sample)
             if publishToViews { publishTrends() }
             lastTrendWriteAt = date
-            await trendStore.save(sample, referenceDate: date)
             return
         }
 
@@ -755,27 +754,28 @@ final class SystemMonitor: ObservableObject {
             }
             startTrendBucket(with: sample)
             if publishToViews { publishTrends() }
-            if retainsCompletedSample {
-                await trendStore.save(completedSample, referenceDate: date)
-            }
             lastTrendWriteAt = date
-            await trendStore.save(sample, referenceDate: date)
+            let batch = retainsCompletedSample ? [completedSample, sample] : [sample]
+            Task.detached(priority: .utility) { [trendStore] in
+                await trendStore.saveBatch(batch, referenceDate: date)
+            }
         } else {
             accumulator.add(sample)
             trendAccumulator = accumulator
             let aggregatedSample = accumulator.aggregatedSample()
             updateLiveTrendPoint(aggregatedSample)
             if publishToViews { publishTrends() }
-            guard shouldWriteCurrentTrendBucket(at: date) else { return }
-            lastTrendWriteAt = date
-            await trendStore.save(aggregatedSample, referenceDate: date)
         }
     }
 
-    private func shouldWriteCurrentTrendBucket(at date: Date) -> Bool {
-        lastTrendWriteAt.map {
-            date.timeIntervalSince($0) >= MetricTrendStore.provisionalWriteInterval
-        } ?? true
+    /// Persists the in-progress trend bucket when stopping monitoring (e.g. app quit).
+    func flushPendingTrendBucket() {
+        guard let accumulator = trendAccumulator else { return }
+        let sample = accumulator.aggregatedSample()
+        let now = Date()
+        Task.detached(priority: .utility) { [trendStore] in
+            await trendStore.save(sample, referenceDate: now)
+        }
     }
 
     private func startTrendBucket(with sample: MetricTrendSample) {

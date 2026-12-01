@@ -212,6 +212,21 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         canPerform(.action(action), forApplication: processID)
     }
 
+    private struct MenuValidationCache {
+        let processID: pid_t
+        let capturedAt: TimeInterval
+        let isTrusted: Bool
+        let window: AXUIElement?
+        let isFullScreen: Bool
+        let isMinimized: Bool
+        let isSettable: Bool
+        var canRestore: Bool?
+        var windowControlResults: [WindowSnapAction: Bool] = [:]
+    }
+
+    private var menuValidationCache: MenuValidationCache?
+    private static let menuValidationTTL: TimeInterval = 0.25
+
     func canPerform(_ target: SnapTarget, forApplication processID: pid_t) -> Bool {
         if let action = target.action, action.isWindowControl {
             return WindowControlService.canPerform(action, processID: processID)
@@ -220,9 +235,90 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
             return !command.requiresHiddenApplications || visibility.hiddenCount > 0
         }
         guard checkPermission(promptIfNeeded: false),
-              let window = focusedWindow(forApplication: processID),
-              rejection(for: window, processID: processID) == nil else { return false }
+              let window = focusedWindow(forApplication: processID) else { return false }
         return canPlace(target, on: window, processID: processID)
+    }
+
+    /// Reuses one short-lived AX snapshot across an NSMenu validation pass so opening
+    /// the menu does not issue hundreds of redundant synchronous AX round trips on MainActor.
+    func canPerformForMenu(_ target: SnapTarget, forApplication processID: pid_t) -> Bool {
+        if case .visibility(let command) = target {
+            return !command.requiresHiddenApplications || visibility.hiddenCount > 0
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        var snapshot = menuValidationSnapshot(for: processID, at: now)
+
+        if let action = target.action, action.isWindowControl {
+            if let cached = snapshot.windowControlResults[action] {
+                return cached
+            }
+            let allowed = WindowControlService.canPerform(action, processID: processID)
+            snapshot.windowControlResults[action] = allowed
+            menuValidationCache = snapshot
+            return allowed
+        }
+
+        guard snapshot.isTrusted, let window = snapshot.window, !snapshot.isFullScreen else {
+            return false
+        }
+
+        switch target {
+        case .action(.restore):
+            if let cached = snapshot.canRestore {
+                return cached
+            }
+            let allowed: Bool
+            if let key = windowKey(for: window),
+               let current = WindowFrameResolver.frame(of: window)?.frame {
+                stateLock.lock()
+                allowed = history.canRestore(key: key, currentFrame: current)
+                stateLock.unlock()
+            } else {
+                allowed = false
+            }
+            snapshot.canRestore = allowed
+            menuValidationCache = snapshot
+            return allowed
+        case .action(.minimize):
+            return !snapshot.isMinimized
+        case .action(.nextDisplay), .action(.previousDisplay):
+            return ScreenGeometryProvider.cachedScreens().count > 1
+        case .visibility:
+            return true
+        case .region, .action:
+            guard !snapshot.isMinimized else { return false }
+            if let command = nativeCommand(for: target, configuration: currentConfiguration()),
+               nativeTiling.supports(command, processID: processID) {
+                return true
+            }
+            return snapshot.isSettable
+        }
+    }
+
+    private func menuValidationSnapshot(for processID: pid_t, at now: TimeInterval) -> MenuValidationCache {
+        if let existing = menuValidationCache,
+           existing.processID == processID,
+           now - existing.capturedAt < Self.menuValidationTTL {
+            return existing
+        }
+        let isTrusted = checkPermission(promptIfNeeded: false)
+        let window = isTrusted ? focusedWindow(forApplication: processID) : nil
+        let fullScreen = window.map { isFullScreen($0) == true } ?? false
+        let minimized = window.map { isMinimized($0) == true } ?? false
+        let settable = (window != nil && !fullScreen && !minimized)
+            ? WindowFrameResolver.isSettable(window!)
+            : false
+        let fresh = MenuValidationCache(
+            processID: processID,
+            capturedAt: now,
+            isTrusted: isTrusted,
+            window: window,
+            isFullScreen: fullScreen,
+            isMinimized: minimized,
+            isSettable: settable
+        )
+        menuValidationCache = fresh
+        return fresh
     }
 
     /// Frame a target will produce for a window, in Cocoa space, for the swipe gesture's preview.

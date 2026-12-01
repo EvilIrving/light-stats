@@ -50,6 +50,24 @@ final class MetricTrendStoreTests: XCTestCase {
         XCTAssertEqual(restored.map(\.cpu), [20, 30])
     }
 
+    func testSaveBatchPersistsMultipleSamplesInSingleWrite() async throws {
+        let directory = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let fileURL = directory.appendingPathComponent("metric-trends.json")
+        let base = Date(timeIntervalSince1970: 1_788_486_169)
+        let store = MetricTrendStore(fileURL: fileURL)
+
+        let batch = [
+            sample(timestamp: base, cpu: 15),
+            sample(timestamp: base.addingTimeInterval(MetricTrendStore.sampleInterval), cpu: 45)
+        ]
+        await store.saveBatch(batch, referenceDate: base.addingTimeInterval(60))
+
+        let restarted = MetricTrendStore(fileURL: fileURL)
+        let restored = await restarted.load(referenceDate: base.addingTimeInterval(60))
+        XCTAssertEqual(restored.map(\.cpu), [15, 45])
+    }
+
     private func sample(timestamp: Date, cpu: Double) -> MetricTrendSample {
         MetricTrendSample(
             timestamp: timestamp,
