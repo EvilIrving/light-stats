@@ -220,7 +220,7 @@ struct GeneralDetail: View {
 struct MonitoringDetail: View {
     @ObservedObject var settings: SettingsManager
     @ObservedObject private var displayControlManager = DisplayControlManager.shared
-    @ObservedObject private var monitor = SystemMonitor.shared
+    @ObservedObject private var hardware = SystemMonitor.shared.hardwareCapabilities
     @Binding var showPrivacyAlert: Bool
     let onValidate: () -> Void
 
@@ -236,10 +236,10 @@ struct MonitoringDetail: View {
                     item("settings.memory", $settings.showMemory, "memorychip")
                     item("settings.disk", $settings.showDisk, "internaldrive")
                     item("settings.network", $settings.showNetwork, "network")
-                    if monitor.hasFanHardware {
+                    if hardware.hasFanHardware {
                         item("settings.fan", $settings.showFan, "fanblades")
                     }
-                    if monitor.hasBatteryHardware {
+                    if hardware.hasBatteryHardware {
                         item("settings.battery", $settings.showBattery, "battery.100")
                     }
                     item("settings.health", $settings.showHealth, "heart.text.square")

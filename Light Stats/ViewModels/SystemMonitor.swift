@@ -243,59 +243,112 @@ private actor MonitorSampler {
     }
 }
 
+/// Atomic status-bar readout delivered once per sampling tick.
+nonisolated struct StatusBarSnapshot: Sendable, Equatable {
+    var cpu: Double
+    var gpu: Double?
+    var memory: Double
+    var disk: UInt64
+    var upload: Double
+    var download: Double
+    var fan: Int?
+    var battery: BatteryInfo
+    var health: HealthScore
+    var hasFanHardware: Bool
+    var hasBatteryHardware: Bool
+
+    static let initial = StatusBarSnapshot(
+        cpu: 0,
+        gpu: nil,
+        memory: 0,
+        disk: 0,
+        upload: 0,
+        download: 0,
+        fan: nil,
+        battery: .noBattery,
+        health: .perfect,
+        hasFanHardware: true,
+        hasBatteryHardware: DeviceCapabilities.hasBatteryHardware
+    )
+}
+
+/// Low-frequency visibility state for views that only need to know whether the panel is open.
+@MainActor
+final class PopoverVisibilityState: ObservableObject {
+    @Published fileprivate(set) var isVisible = false
+}
+
+/// Static/rarely-changing hardware capability flags so Settings pages do not observe per-tick polls.
+@MainActor
+final class HardwareCapabilitiesState: ObservableObject {
+    @Published fileprivate(set) var hasFanHardware = true
+    @Published fileprivate(set) var hasBatteryHardware = DeviceCapabilities.hasBatteryHardware
+}
+
 /// Main class for monitoring system statistics
 @MainActor
 final class SystemMonitor: ObservableObject {
 
-    // MARK: - Published Properties
+    // MARK: - Panel Readout Properties (published atomically while popover is visible)
 
-    @Published var cpuUsage: Double = 0
-    @Published var cpuUserUsage: Double = 0
-    @Published var cpuSystemUsage: Double = 0
-    @Published var coreUsages: [Double] = []
+    var cpuUsage: Double = 0
+    var cpuUserUsage: Double = 0
+    var cpuSystemUsage: Double = 0
+    var coreUsages: [Double] = []
 
     // Core topology (Apple Silicon P/E cores)
-    @Published var coreTopology: CoreTopology = .unknown
+    var coreTopology: CoreTopology = .unknown
 
     // Load average (1, 5, 15 minutes)
-    @Published var loadAverage: LoadAverage = .zero
+    var loadAverage: LoadAverage = .zero
 
     // Top CPU processes
-    @Published var topCPUProcesses: [TopProcess] = []
+    var topCPUProcesses: [TopProcess] = []
 
-    @Published var gpuUsage: Double?
+    var gpuUsage: Double?
 
-    @Published var memoryUsage: Double = 0
-    @Published var memoryUsed: UInt64 = 0
-    @Published var memoryTotal: UInt64 = 0
+    var memoryUsage: Double = 0
+    var memoryUsed: UInt64 = 0
+    var memoryTotal: UInt64 = 0
 
-    @Published var diskUsed: UInt64 = 0
-    @Published var diskTotal: UInt64 = 0
-    @Published var diskAvailable: UInt64 = 0
+    var diskUsed: UInt64 = 0
+    var diskTotal: UInt64 = 0
+    var diskAvailable: UInt64 = 0
 
-    @Published var networkUpload: Double = 0  // bytes per second
-    @Published var networkDownload: Double = 0  // bytes per second
+    var networkUpload: Double = 0  // bytes per second
+    var networkDownload: Double = 0  // bytes per second
 
-    @Published var cpuTemperature: Double?
-    @Published var fanSpeed: Int?
+    var cpuTemperature: Double?
+    var fanSpeed: Int?
     /// Optimistic until the first probe; only `noFanKeys` flips this to false.
-    @Published private(set) var hasFanHardware = true
+    private(set) var hasFanHardware = true
     /// Hardware fact from IOPS internal-battery presence; false on battery-less Macs.
-    @Published private(set) var hasBatteryHardware = DeviceCapabilities.hasBatteryHardware
-    @Published var health: HealthScore = .perfect
+    private(set) var hasBatteryHardware = DeviceCapabilities.hasBatteryHardware
+    var health: HealthScore = .perfect
 
     /// 各指标最近一段时间的取值序列，供弹窗 sparkline 折线读取（只读）。
-    @Published private(set) var trends: MetricTrends = .empty
+    private(set) var trends: MetricTrends = .empty
 
     // Phase 2: 电池/功耗 + 磁盘 IO
-    @Published var battery: BatteryInfo = .noBattery
-    @Published var diskIO: DiskIOStats = .zero
+    var battery: BatteryInfo = .noBattery
+    var diskIO: DiskIOStats = .zero
 
     // Phase 1: 网络 / 代理 / 出口节点
-    @Published var proxyConfig: ProxyConfig = .none
-    @Published var primaryIP: String?
-    @Published var exitNode: ExitNode?
-    @Published var route: NetworkRoute = .unknown
+    var proxyConfig: ProxyConfig = .none
+    var primaryIP: String?
+    var exitNode: ExitNode?
+    var route: NetworkRoute = .unknown
+
+    let visibility = PopoverVisibilityState()
+    let hardwareCapabilities = HardwareCapabilitiesState()
+
+    private let statusBarSubject = CurrentValueSubject<StatusBarSnapshot, Never>(.initial)
+    var statusBarMetricsPublisher: AnyPublisher<StatusBarSnapshot, Never> {
+        statusBarSubject.eraseToAnyPublisher()
+    }
+    var currentStatusBarSnapshot: StatusBarSnapshot {
+        statusBarSubject.value
+    }
 
     // MARK: - Private Properties
 
@@ -306,6 +359,8 @@ final class SystemMonitor: ObservableObject {
     private var trendRestoreTask: Task<Void, Never>?
     private var updateGeneration: UInt = 0
     private var pendingUpdate = false
+    private var latestSnapshot: SystemSnapshot?
+    private var hasUnpublishedPanelSnapshot = false
 
     // 趋势历史：时间戳随绘图值一起保留，唤醒后可立即裁掉三小时外的陈旧数据。
     private var trendSamples: [MetricTrendSample] = []
@@ -316,7 +371,7 @@ final class SystemMonitor: ObservableObject {
     /// 弹窗是否可见：进程榜只在弹窗内展示，关闭时不采集；
     /// 同时也是弹窗内逐帧动画（主题场景、风扇）的开关——隐藏的 hosting view
     /// 不会自动暂停 `TimelineView`，视图必须自己读这个标志。
-    @Published private(set) var popoverVisible = false
+    private(set) var popoverVisible = false
     /// 上次采集进程榜的时间，用于按 `topProcessRefreshInterval` 节流。
     private var lastTopProcessSampleAt: Date = .distantPast
 
@@ -333,19 +388,20 @@ final class SystemMonitor: ObservableObject {
     func startMonitoring(interval: TimeInterval = 2.0) {
         stopMonitoring()
 
-        if hasRestoredTrendHistory {
-            requestUpdate()
-        } else {
+        if !hasRestoredTrendHistory {
             restoreTrendHistory()
         }
+        requestUpdate()
 
         // Periodic updates
-        timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let scheduled = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated {
                 self.requestUpdate()
             }
         }
+        scheduled.tolerance = interval * 0.1
+        timer = scheduled
     }
 
     func stopMonitoring() {
@@ -359,15 +415,23 @@ final class SystemMonitor: ObservableObject {
         pendingUpdate = false
     }
 
-    /// 弹窗显示/隐藏时由 AppDelegate 调用。打开时立即触发一次采样，
-    /// 让进程榜尽快填充（重置节流计时，绕过 5 秒间隔）。
+    /// 弹窗显示/隐藏时由 AppDelegate 调用。打开时立即把最新快照同步给视图，
+    /// 并触发一次采样让进程榜尽快填充（重置节流计时，绕过 5 秒间隔）。
     func setPopoverVisible(_ visible: Bool) {
         guard popoverVisible != visible else { return }
         popoverVisible = visible
+        visibility.isVisible = visible
         if visible {
+            syncPublishedSnapshotIfNeeded()
             lastTopProcessSampleAt = .distantPast
             requestUpdate()
         }
+    }
+
+    /// Ensures view-facing properties reflect the latest sampled snapshot (e.g. before panel open or debug capture).
+    func syncPublishedSnapshotIfNeeded() {
+        guard hasUnpublishedPanelSnapshot, let snapshot = latestSnapshot else { return }
+        publishPanelState(from: snapshot)
     }
 
     // MARK: - Private Methods
@@ -375,7 +439,6 @@ final class SystemMonitor: ObservableObject {
     private func requestUpdate() {
         pendingUpdate = true
 
-        guard hasRestoredTrendHistory else { return }
         guard updateTask == nil else { return }
         let generation = updateGeneration
         updateTask = Task { @MainActor [weak self] in
@@ -410,6 +473,43 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func applySnapshot(_ snapshot: SystemSnapshot) async {
+        latestSnapshot = snapshot
+        hasFanHardware = snapshot.hasFanHardware
+        hasBatteryHardware = snapshot.hasBatteryHardware
+        if hardwareCapabilities.hasFanHardware != snapshot.hasFanHardware {
+            hardwareCapabilities.hasFanHardware = snapshot.hasFanHardware
+        }
+        if hardwareCapabilities.hasBatteryHardware != snapshot.hasBatteryHardware {
+            hardwareCapabilities.hasBatteryHardware = snapshot.hasBatteryHardware
+        }
+
+        statusBarSubject.send(StatusBarSnapshot(
+            cpu: snapshot.cpuUsage,
+            gpu: snapshot.gpuUsage,
+            memory: snapshot.memoryUsage,
+            disk: snapshot.diskAvailable,
+            upload: snapshot.networkUpload,
+            download: snapshot.networkDownload,
+            fan: snapshot.fanSpeed,
+            battery: snapshot.battery,
+            health: snapshot.health,
+            hasFanHardware: snapshot.hasFanHardware,
+            hasBatteryHardware: snapshot.hasBatteryHardware
+        ))
+
+        await pushTrends(snapshot, at: Date(), publishToViews: false)
+
+        if popoverVisible {
+            publishPanelState(from: snapshot)
+        } else {
+            hasUnpublishedPanelSnapshot = true
+        }
+
+        recordDiagnosticSnapshot(snapshot)
+        recordSelfMonitoringSnapshot(snapshot)
+    }
+
+    private func publishPanelState(from snapshot: SystemSnapshot) {
         objectWillChange.send()
         cpuUsage = snapshot.cpuUsage
         cpuUserUsage = snapshot.cpuUserUsage
@@ -441,9 +541,8 @@ final class SystemMonitor: ObservableObject {
         primaryIP = snapshot.primaryIP
         exitNode = snapshot.exitNode
         route = snapshot.route
-        await pushTrends(snapshot, at: Date())
-        recordDiagnosticSnapshot(snapshot)
-        recordSelfMonitoringSnapshot(snapshot)
+        trends = makeMetricTrends()
+        hasUnpublishedPanelSnapshot = false
     }
 
     private func recordDiagnosticSnapshot(_ snapshot: SystemSnapshot) {
@@ -605,19 +704,28 @@ final class SystemMonitor: ObservableObject {
             applyRestoredTrends(samples)
             hasRestoredTrendHistory = true
             trendRestoreTask = nil
-            requestUpdate()
         }
     }
 
     private func applyRestoredTrends(_ samples: [MetricTrendSample]) {
-        trendSamples = samples
-        trendAccumulator = nil
-        lastTrendWriteAt = nil
-        publishTrends()
+        if trendSamples.isEmpty {
+            trendSamples = samples
+        } else {
+            let earliestLive = trendSamples.first?.timestamp ?? .distantFuture
+            let historical = samples.filter { $0.timestamp < earliestLive }
+            trendSamples = historical + trendSamples
+            trimTrendSampleCount()
+        }
+        if popoverVisible {
+            objectWillChange.send()
+            trends = makeMetricTrends()
+        } else {
+            hasUnpublishedPanelSnapshot = true
+        }
     }
 
     /// 45 秒桶内持续聚合；桶结束时落盘，运行中的最后一点同步显示当前聚合结果。
-    private func pushTrends(_ snapshot: SystemSnapshot, at date: Date) async {
+    private func pushTrends(_ snapshot: SystemSnapshot, at date: Date, publishToViews: Bool = true) async {
         let sample = MetricTrendSample(
             timestamp: date,
             cpu: snapshot.cpuUsage,
@@ -631,7 +739,7 @@ final class SystemMonitor: ObservableObject {
 
         guard var accumulator = trendAccumulator else {
             startTrendBucket(with: sample)
-            publishTrends()
+            if publishToViews { publishTrends() }
             lastTrendWriteAt = date
             await trendStore.save(sample, referenceDate: date)
             return
@@ -646,7 +754,7 @@ final class SystemMonitor: ObservableObject {
                 updateLiveTrendPoint(completedSample)
             }
             startTrendBucket(with: sample)
-            publishTrends()
+            if publishToViews { publishTrends() }
             if retainsCompletedSample {
                 await trendStore.save(completedSample, referenceDate: date)
             }
@@ -657,7 +765,7 @@ final class SystemMonitor: ObservableObject {
             trendAccumulator = accumulator
             let aggregatedSample = accumulator.aggregatedSample()
             updateLiveTrendPoint(aggregatedSample)
-            publishTrends()
+            if publishToViews { publishTrends() }
             guard shouldWriteCurrentTrendBucket(at: date) else { return }
             lastTrendWriteAt = date
             await trendStore.save(aggregatedSample, referenceDate: date)
@@ -698,7 +806,11 @@ final class SystemMonitor: ObservableObject {
     }
 
     private func publishTrends() {
-        trends = MetricTrends(
+        trends = makeMetricTrends()
+    }
+
+    private func makeMetricTrends() -> MetricTrends {
+        MetricTrends(
             cpu: trendSamples.map(\.cpu),
             memory: trendSamples.map(\.memory),
             gpu: trendSamples.map(\.gpu),

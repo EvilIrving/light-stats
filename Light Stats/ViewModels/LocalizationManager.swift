@@ -71,6 +71,8 @@ final class LocalizationManager: ObservableObject {
 
     private let userDefaultsKey = "settings.appLanguage"
 
+    private static let bundleCache = LocalizationBundleCache()
+
     // MARK: - Init
 
     private init() {
@@ -80,6 +82,7 @@ final class LocalizationManager: ObservableObject {
 
         self.currentLanguage = language
         self.currentLocale = LocalizationManager.resolveLocale(for: language)
+        Self.bundleCache.setLanguage(language)
     }
 
     // MARK: - Public Methods
@@ -88,12 +91,13 @@ final class LocalizationManager: ObservableObject {
     func setLanguage(_ language: AppLanguage) {
         currentLanguage = language
         currentLocale = LocalizationManager.resolveLocale(for: language)
+        Self.bundleCache.setLanguage(language)
 
         // Persist the setting
         UserDefaults.standard.set(language.rawValue, forKey: userDefaultsKey)
     }
 
-    /// Get localized string for a key. Thread-safe: reads language from UserDefaults.
+    /// Get localized string for a key. Thread-safe: reads from cached bundle.
     nonisolated func localizedString(_ key: String) -> String {
         Self.localizedString(key)
     }
@@ -105,18 +109,9 @@ final class LocalizationManager: ObservableObject {
 
     /// Get localized string for a key without touching MainActor state.
     nonisolated static func localizedString(_ key: String) -> String {
-        let savedLanguage = UserDefaults.standard.string(forKey: "settings.appLanguage") ?? AppLanguage.system.rawValue
-        let language = AppLanguage(rawValue: savedLanguage) ?? .system
-
-        guard let localeIdentifier = language.localeIdentifier else {
+        guard let bundle = bundleCache.resolvedBundle() else {
             return NSLocalizedString(key, comment: "")
         }
-
-        guard let path = Bundle.main.path(forResource: localeIdentifier, ofType: "lproj"),
-              let bundle = Bundle(path: path) else {
-            return NSLocalizedString(key, comment: "")
-        }
-
         return bundle.localizedString(forKey: key, value: nil, table: nil)
     }
 
@@ -141,6 +136,46 @@ final class LocalizationManager: ObservableObject {
         case .ko:
             return Locale(identifier: "ko")
         }
+    }
+}
+
+// MARK: - Thread-safe Bundle Cache
+
+private nonisolated final class LocalizationBundleCache: @unchecked Sendable {
+    private let lock = NSLock()
+    private var language: AppLanguage?
+    private var bundles: [AppLanguage: Bundle] = [:]
+
+    func setLanguage(_ newLanguage: AppLanguage) {
+        lock.lock()
+        language = newLanguage
+        lock.unlock()
+    }
+
+    func resolvedBundle() -> Bundle? {
+        lock.lock()
+        defer { lock.unlock() }
+        let current: AppLanguage
+        if let cached = language {
+            current = cached
+        } else {
+            let saved = UserDefaults.standard.string(forKey: "settings.appLanguage") ?? AppLanguage.system.rawValue
+            let resolved = AppLanguage(rawValue: saved) ?? .system
+            language = resolved
+            current = resolved
+        }
+        guard let localeIdentifier = current.localeIdentifier else {
+            return nil
+        }
+        if let bundle = bundles[current] {
+            return bundle
+        }
+        guard let path = Bundle.main.path(forResource: localeIdentifier, ofType: "lproj"),
+              let bundle = Bundle(path: path) else {
+            return nil
+        }
+        bundles[current] = bundle
+        return bundle
     }
 }
 

@@ -46,6 +46,7 @@ enum DebugSnapshot {
     @MainActor
     static func dumpPanel() {
         let monitor = SystemMonitor.shared
+        monitor.syncPublishedSnapshotIfNeeded()
         let aiMonitor = AIUsageMonitor.shared
 
         let targets: [(name: String, view: AnyView)] = [
