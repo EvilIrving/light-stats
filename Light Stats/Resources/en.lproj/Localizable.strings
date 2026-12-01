@@ -570,3 +570,21 @@
 "window.preview.minimized" = "Minimized";
 "window.preview.count" = "%ld windows";
 "window.preview.more" = "more";
+
+/* Labs & Feature Flags */
+"settings.labs.section" = "Labs";
+"settings.labs.reset" = "Reset Defaults";
+"settings.labs.resetHint" = "Restore all experimental switches to their shipped defaults.";
+"settings.labs.stage.debug" = "Debug";
+"settings.labs.stage.beta" = "Beta";
+"settings.labs.stage.stable" = "Stable";
+"settings.labs.flag.windowThumbnails" = "Window Thumbnails";
+"settings.labs.flag.windowThumbnails.hint" = "Expose live window thumbnail capture in Window Management.";
+"settings.labs.flag.commandTabSwitcher" = "Command-Tab Switcher";
+"settings.labs.flag.commandTabSwitcher.hint" = "Expose the custom Command-Tab app and window switcher.";
+"settings.labs.flag.dockHoverPreview" = "Dock Hover Preview";
+"settings.labs.flag.dockHoverPreview.hint" = "Experimental window preview panel when hovering Dock icons.";
+"settings.labs.flag.coloredStatusBarNetwork" = "Colored Menu Bar Network";
+"settings.labs.flag.coloredStatusBarNetwork.hint" = "Render upload and download speeds with blue and green accents in the menu bar.";
+"settings.labs.flag.permissionGuideDemo" = "Permission Guide Replay";
+"settings.labs.flag.permissionGuideDemo.hint" = "Allow the permission guide replay launch argument outside Debug builds.";

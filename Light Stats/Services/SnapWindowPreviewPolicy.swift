@@ -26,6 +26,15 @@ enum SnapWindowPreviewPolicy {
         /// Replacing the system application switcher.
         case commandTab
 
+        /// The feature flag controlling rollout availability for this surface.
+        var featureFlag: FeatureFlag {
+            switch self {
+            case .thumbnails: return .windowThumbnails
+            case .dockPreview: return .dockHoverPreview
+            case .commandTab: return .commandTabSwitcher
+            }
+        }
+
         /// The stored preference that owns this surface.
         func isEnabled(in configuration: SnapConfiguration) -> Bool {
             switch self {
@@ -36,15 +45,9 @@ enum SnapWindowPreviewPolicy {
         }
     }
 
-    /// Whether a surface is offered at all.
-    ///
-    /// The ⌘Tab switcher and thumbnails ship; the Dock hover preview is still unfinished, so its
-    /// switch is not drawn and its poll never starts whatever a stored preference says.
+    /// Whether a surface is offered at all, resolved via `FeatureFlagStore`.
     static func isAvailable(_ surface: Surface) -> Bool {
-        switch surface {
-        case .thumbnails, .commandTab: return true
-        case .dockPreview: return false
-        }
+        FeatureFlagStore.isEnabledSnapshot(surface.featureFlag)
     }
 
     /// Whether any surface is offered — the settings group is drawn only when one is.

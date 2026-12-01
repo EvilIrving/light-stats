@@ -572,3 +572,21 @@
 "window.preview.minimized" = "최소화됨";
 "window.preview.count" = "윈도우 %ld개";
 "window.preview.more" = "더 보기";
+
+/* Labs & Feature Flags */
+"settings.labs.section" = "실험실";
+"settings.labs.reset" = "기본값 복원";
+"settings.labs.resetHint" = "모든 실험 스위치를 기본값으로 되돌립니다.";
+"settings.labs.stage.debug" = "디버그";
+"settings.labs.stage.beta" = "베타";
+"settings.labs.stage.stable" = "안정";
+"settings.labs.flag.windowThumbnails" = "윈도우 썸네일";
+"settings.labs.flag.windowThumbnails.hint" = "윈도우 관리에서 로컬 윈도우 썸네일 캡처를 노출합니다.";
+"settings.labs.flag.commandTabSwitcher" = "Command-Tab 전환기";
+"settings.labs.flag.commandTabSwitcher.hint" = "사용자 지정 Command-Tab 앱 및 윈도우 전환기를 노출합니다.";
+"settings.labs.flag.dockHoverPreview" = "Dock 호버 미리보기";
+"settings.labs.flag.dockHoverPreview.hint" = "실험 기능: Dock 아이콘 위에 마우스를 올리면 윈도우를 미리 봅니다.";
+"settings.labs.flag.coloredStatusBarNetwork" = "메뉴 막대 컬러 네트워크 속도";
+"settings.labs.flag.coloredStatusBarNetwork.hint" = "메뉴 막대의 업로드 및 다운로드 속도를 파란색과 초록색으로 표시합니다.";
+"settings.labs.flag.permissionGuideDemo" = "권한 가이드 리플레이";
+"settings.labs.flag.permissionGuideDemo.hint" = "디버그 빌드 외에서도 권한 가이드 리플레이 실행 인자를 허용합니다.";
