@@ -1,6 +1,4 @@
-import SwiftUI
-
-enum CoreType {
+nonisolated enum CoreType: Sendable {
     case performance
     case efficiency
     case unknown
@@ -10,14 +8,6 @@ enum CoreType {
         case .performance: return "P"
         case .efficiency: return "E"
         case .unknown: return ""
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .performance: return .orange
-        case .efficiency: return .blue
-        case .unknown: return .gray
         }
     }
 }

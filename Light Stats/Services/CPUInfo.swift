@@ -7,50 +7,6 @@
 
 import Foundation
 
-// MARK: - Core Topology (Apple Silicon P/E cores)
-
-/// Represents P-core and E-core counts on Apple Silicon
-nonisolated struct CoreTopology: Sendable {
-    let performanceCores: Int  // P-cores
-    let efficiencyCores: Int   // E-cores
-    let totalCores: Int
-
-    /// Display label like "4P+6E"
-    var displayLabel: String {
-        if performanceCores > 0 && efficiencyCores > 0 {
-            return "\(performanceCores)P+\(efficiencyCores)E"
-        } else if performanceCores > 0 {
-            return "\(performanceCores)P"
-        } else {
-            return "\(totalCores)\("core.suffix".localized)"
-        }
-    }
-
-    static let unknown = CoreTopology(performanceCores: 0, efficiencyCores: 0, totalCores: 0)
-}
-
-// MARK: - Load Average
-
-/// System load average (1, 5, 15 minutes)
-nonisolated struct LoadAverage: Sendable {
-    let load1: Double
-    let load5: Double
-    let load15: Double
-
-    /// Display string like "3.2 / 2.8 / 2.5"
-    var displayString: String {
-        String(format: "%.1f / %.1f / %.1f", load1, load5, load15)
-    }
-
-    /// 概览主读数：1 分钟每核负载，固定一位小数。
-    /// 5 / 15 分钟窗口不进主行；趋势由 sparkline 承担。
-    func perCoreDisplayString(coreCount: Int) -> String {
-        String(format: "%.1f", load1 / Double(max(coreCount, 1)))
-    }
-
-    static let zero = LoadAverage(load1: 0, load5: 0, load15: 0)
-}
-
 // MARK: - CPU Info
 
 nonisolated final class CPUInfo: @unchecked Sendable {
