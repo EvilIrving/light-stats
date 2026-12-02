@@ -13,9 +13,7 @@ design/reicon/*.zip
 build/
 **/.build/
 .swiftpm/
-Packages/
 Package.resolved
-build/
 # port-killer-main/
 
 # CocoaPods
