@@ -8,6 +8,19 @@
 
 import SwiftUI
 
+@MainActor
+enum CleanupExpandMotion {
+    static var animation: Animation? {
+        ReduceMotionPreference.isEnabled ? nil : .spring(response: 0.30, dampingFraction: 0.80)
+    }
+
+    static var disclosureTransition: AnyTransition {
+        ReduceMotionPreference.isEnabled
+            ? .identity
+            : .opacity.combined(with: .move(edge: .top))
+    }
+}
+
 struct CleanupRowFramesPreferenceKey: PreferenceKey {
     static let defaultValue: [pid_t: CGRect] = [:]
 

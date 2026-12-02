@@ -37,9 +37,15 @@ struct AppCardView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             interactiveMainRow
-            if isExpanded {
-                memberList
+                .zIndex(1)
+            VStack(alignment: .leading, spacing: 0) {
+                if isExpanded {
+                    memberList
+                        .transition(CleanupExpandMotion.disclosureTransition)
+                }
             }
+            .clipped()
+            .zIndex(0)
         }
         .onAppear {
             updateGroupMembers()
@@ -49,11 +55,6 @@ struct AppCardView: View {
         }
         .onChange(of: appManager.sampleRevision) { _, _ in
             if isExpanded {
-                updateGroupMembers()
-            }
-        }
-        .onChange(of: isExpanded) { _, expanded in
-            if expanded {
                 updateGroupMembers()
             }
         }
@@ -119,6 +120,9 @@ struct AppCardView: View {
                 isHovered = hovering
             }
         }
+        .onTapGesture {
+            toggleExpanded()
+        }
         .allowsHitTesting(!isTerminating)
     }
 
@@ -141,10 +145,15 @@ struct AppCardView: View {
                 .opacity(isTerminating ? 0.5 : 1.0)
         }
         .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            guard isExpandable else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { isExpanded.toggle() }
+    }
+
+    private func toggleExpanded() {
+        guard isExpandable else { return }
+        if !isExpanded {
+            updateGroupMembers()
+        }
+        withAnimation(CleanupExpandMotion.animation) {
+            isExpanded.toggle()
         }
     }
 
@@ -238,10 +247,11 @@ struct AppCardView: View {
     }
 
     private var expandButton: some View {
-        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+        Image(systemName: "chevron.right")
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(theme.inkSecondary)
             .frame(width: Self.expandColumnWidth, height: Self.expandColumnWidth)
+            .rotationEffect(.degrees(isExpanded ? 90 : 0))
     }
 
     // MARK: - Members

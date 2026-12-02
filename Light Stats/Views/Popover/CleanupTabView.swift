@@ -21,7 +21,7 @@ struct CleanupTabView: View {
     @State private var isPinnedBatchTerminating = false
 
     private var layoutAnimation: Animation? {
-        ReduceMotionPreference.isEnabled ? nil : .spring(response: 0.30, dampingFraction: 0.80)
+        CleanupExpandMotion.animation
     }
 
     var body: some View {
@@ -168,9 +168,15 @@ struct CleanupTabView: View {
         let members = appManager.pinnedRunningApps
         return VStack(alignment: .leading, spacing: 0) {
             pinnedGroupHeader(count: members.count)
-            if isPinnedExpanded && !members.isEmpty {
-                pinnedMembersList(members)
+                .zIndex(1)
+            VStack(alignment: .leading, spacing: 0) {
+                if isPinnedExpanded && !members.isEmpty {
+                    pinnedMembersList(members)
+                        .transition(CleanupExpandMotion.disclosureTransition)
+                }
             }
+            .clipped()
+            .zIndex(0)
         }
         .background(
             GeometryReader { geometry in
@@ -231,10 +237,11 @@ struct CleanupTabView: View {
         let hasMembers = count > 0
         return HStack(spacing: 10) {
             HStack(spacing: 5) {
-                Image(systemName: isPinnedExpanded && hasMembers ? "chevron.down" : "chevron.right")
+                Image(systemName: "chevron.right")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(hasMembers ? theme.inkSecondary : theme.inkFaint.opacity(0.45))
                     .frame(width: 10, height: 10)
+                    .rotationEffect(.degrees(isPinnedExpanded && hasMembers ? 90 : 0))
 
                 Image(systemName: "pin.fill")
                     .font(.system(size: 13, weight: .medium))
