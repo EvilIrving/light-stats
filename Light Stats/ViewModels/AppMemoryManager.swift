@@ -52,10 +52,19 @@ final class AppMemoryManager: ObservableObject {
     @Published var totalMemoryUsed: UInt64 = 0
     @Published var totalMemory: UInt64 = 0
     @Published var appCount: Int = 0
+    @Published private(set) var sampleRevision: UInt64 = 0
 
     // Detailed memory info
     @Published var detailedMemory: MemoryInfo.DetailedInfo?
     @Published var memoryPressure: MemoryPressureLevel = .normal
+
+    var pinnedTotalMemoryBytes: UInt64 {
+        CleanupPinnedGroupPolicy.totalMemoryBytes(pinnedMembers: pinnedRunningApps)
+    }
+
+    var totalTerminableAppCount: Int {
+        runningApps.filter(\.isTerminable).count + pinnedRunningApps.filter(\.isTerminable).count
+    }
 
     // 存储所有 top 进程信息，用于子进程查询
     private var allTopProcesses: [TopProcessInfo] = []
@@ -84,10 +93,6 @@ final class AppMemoryManager: ObservableObject {
 
     private lazy var defaultGearIcon: NSImage = {
         NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil) ?? NSImage()
-    }()
-
-    private lazy var defaultPinIcon: NSImage = {
-        NSImage(systemSymbolName: "pin.fill", accessibilityDescription: nil) ?? NSImage()
     }()
 
     private init(processService: ProcessServiceProtocol? = nil) {
@@ -196,7 +201,8 @@ final class AppMemoryManager: ObservableObject {
         runningApps = built.apps
         pinnedRunningApps = built.pinnedMembers
         allTopProcesses = topProcesses
-        appCount = built.apps.filter { $0.id != AppGroup.pinnedGroupId }.count
+        sampleRevision &+= 1
+        appCount = built.apps.count + built.pinnedMembers.count
         detailedMemory = detailedInfo
         totalMemoryUsed = detailedInfo.used
         memoryPressure = detailedInfo.pressureLevel
@@ -336,29 +342,13 @@ final class AppMemoryManager: ObservableObject {
     }
 
     private func applyPinnedPartition(pinnedKeys: Set<String>) {
-        let withoutPinnedStub = runningApps.filter { $0.id != AppGroup.pinnedGroupId }
-        let split = CleanupPinnedGroupPolicy.partition(withoutPinnedStub, pinnedKeys: pinnedKeys)
-        var apps = split.top
-        apps.append(makePinnedGroupStub(members: split.pinnedMembers))
-        objectWillChange.send()
-        runningApps = apps
-        pinnedRunningApps = split.pinnedMembers
-    }
-
-    private func makePinnedGroupStub(members: [AppGroup]) -> AppGroup {
-        AppGroup(
-            id: AppGroup.pinnedGroupId,
-            name: "cleanup.pinnedGroup".localized,
-            icon: defaultPinIcon,
-            totalMemoryBytes: members.reduce(0) { $0 + $1.totalMemoryBytes },
-            processCount: members.count,
-            allPids: [],
-            terminablePids: [],
-            isTerminable: false,
-            bundleIdentifier: nil,
-            bundlePath: nil,
-            execPath: nil
+        let split = CleanupPinnedGroupPolicy.repartition(
+            top: runningApps,
+            pinnedMembers: pinnedRunningApps,
+            pinnedKeys: pinnedKeys
         )
+        runningApps = split.top
+        pinnedRunningApps = split.pinnedMembers
     }
 
     private static func makeActiveTermination(_ app: AppGroup, forced: Bool) -> ActiveTermination {
@@ -427,7 +417,7 @@ final class AppMemoryManager: ObservableObject {
         return ChildProcessDisplayPolicy.orderedMembers(members, ownerPID: app.id)
     }
 
-    private var installedOwnerCache: [String: BackgroundOwnerPolicy.Owner] = [:]
+    private var installedOwnerCache: [String: BackgroundOwnerPolicy.Owner?] = [:]
 
     private func buildAppGroups(
         guiApps: [NSRunningApplication],
@@ -492,22 +482,14 @@ final class AppMemoryManager: ObservableObject {
             }
         }
 
-        var groups = accumulators.values
-            .compactMap { $0.makeAppGroup() }
-            .sorted {
-                if $0.totalMemoryBytes == $1.totalMemoryBytes {
-                    return $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
-                }
-                return $0.totalMemoryBytes > $1.totalMemoryBytes
-            }
+        var groups = accumulators.values.compactMap { $0.makeAppGroup() }
         if let backgroundGroup = backgroundAccumulator.makeAppGroup() {
             groups.append(backgroundGroup)
         }
+        let sortedGroups = CleanupPinnedGroupPolicy.sortedGroups(groups)
         let pinnedKeys = Set(SettingsManager.shared.cleanupPinnedApps)
-        let split = CleanupPinnedGroupPolicy.partition(groups, pinnedKeys: pinnedKeys)
-        var apps = split.top
-        apps.append(makePinnedGroupStub(members: split.pinnedMembers))
-        return (apps, split.pinnedMembers)
+        let split = CleanupPinnedGroupPolicy.partition(sortedGroups, pinnedKeys: pinnedKeys)
+        return (split.top, split.pinnedMembers)
     }
 
     /// The installed application behind a process that no running application claims.
@@ -525,7 +507,10 @@ final class AppMemoryManager: ObservableObject {
                 return cached
             }
             guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
-            else { return nil }
+            else {
+                installedOwnerCache[bundleIdentifier] = .some(nil)
+                return nil
+            }
             let name = FileManager.default.displayName(atPath: url.path)
             let owner = BackgroundOwnerPolicy.Owner(
                 key: bundleIdentifier,

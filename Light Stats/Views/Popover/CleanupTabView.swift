@@ -8,32 +8,76 @@
 import SwiftUI
 
 struct CleanupTabView: View {
+    private static let dragSpaceName = "cleanupCanvas"
+
     @Environment(\.theme) private var theme
     @StateObject private var appManager = AppMemoryManager.shared
+    @StateObject private var dragController = CleanupDragController()
     @State private var showForceTerminateAlert = false
     @State private var appToTerminate: RunningApp?
     @State private var terminatingApps: Set<Int32> = []
     @State private var isPinnedExpanded = false
-    @State private var isPinnedDropTargeted = false
+    @State private var isPinnedHeaderHovered = false
     @State private var isPinnedBatchTerminating = false
 
+    private var layoutAnimation: Animation? {
+        ReduceMotionPreference.isEnabled ? nil : .spring(response: 0.30, dampingFraction: 0.80)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            memoryHeader
-                .padding(.horizontal, 16)
-                .padding(.top, 6)
-                .padding(.bottom, 10)
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                memoryHeader
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .padding(.bottom, 10)
 
-            runningAppsHeader
-                .padding(.horizontal, 16)
-                .padding(.top, 10)
-                .padding(.bottom, 6)
+                runningAppsHeader
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
 
-            if appManager.runningApps.isEmpty {
-                emptyStateView
-            } else {
-                instrumentAppList
+                if appManager.runningApps.isEmpty && appManager.pinnedRunningApps.isEmpty {
+                    emptyStateView
+                } else {
+                    pinnedGroupSection
+                        .padding(.horizontal, 16)
+
+                    Rectangle()
+                        .fill(theme.lineHairline.opacity(0.55))
+                        .frame(height: 0.5)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 4)
+
+                    instrumentAppList
+                }
             }
+
+            if let draggedApp = dragController.draggedApp {
+                CleanupDragOverlayRow(
+                    app: draggedApp,
+                    liftProgress: dragController.overlayLiftProgress,
+                    isDropTargeted: dragController.isDropTargetHighlighted || dragController.isUnpinTargetActive
+                )
+                .frame(width: dragController.overlaySize.width, height: dragController.overlaySize.height)
+                .scaleEffect(dragController.overlayScale)
+                .opacity(dragController.overlayOpacity)
+                .position(
+                    x: dragController.overlayOrigin.x + dragController.overlaySize.width / 2,
+                    y: dragController.overlayOrigin.y + dragController.overlaySize.height / 2
+                )
+                .allowsHitTesting(false)
+            }
+        }
+        .coordinateSpace(name: Self.dragSpaceName)
+        .onPreferenceChange(CleanupRowFramesPreferenceKey.self) { frames in
+            dragController.rowFrames = frames
+        }
+        .onPreferenceChange(CleanupPinnedHeaderFramePreferenceKey.self) { frame in
+            dragController.pinnedHeaderFrame = frame
+        }
+        .onPreferenceChange(CleanupPinnedSectionFramePreferenceKey.self) { frame in
+            dragController.pinnedSectionFrame = frame
         }
         // Same full-bounds hit claim as Overview — mesh panel backgrounds do not
         // intercept hits (decorative art), so empty chrome must still own the wheel.
@@ -53,26 +97,28 @@ struct CleanupTabView: View {
             appManager.startMonitoring()
         }
         .onDisappear {
+            dragController.cancel()
             appManager.stopMonitoring()
+        }
+        .onChange(of: appManager.pinnedRunningApps.isEmpty) { _, isEmpty in
+            if isEmpty {
+                isPinnedExpanded = false
+            }
         }
     }
 
     private var runningAppsHeader: some View {
         HStack {
             Text("cleanup.runningApps".localized.uppercased())
-            .font(theme.chromeStyle.sectionTitleFont)
-            .tracking(theme.chromeStyle.sectionTracking)
-            .foregroundStyle(
-                theme.chromeStyle.usesIlluminatedTreatment ? theme.accent : theme.inkFaint
-            )
+                .font(theme.chromeStyle.sectionTitleFont)
+                .tracking(theme.chromeStyle.sectionTracking)
+                .foregroundStyle(
+                    theme.chromeStyle.usesIlluminatedTreatment ? theme.accent : theme.inkFaint
+                )
             Spacer()
-            Text(String(
-                format: "cleanup.appCount".localized,
-                appManager.runningApps.filter(\.isTerminable).count
-                    + appManager.pinnedRunningApps.filter(\.isTerminable).count
-            ))
-            .font(theme.chromeStyle.compactValueFont)
-            .foregroundStyle(theme.inkSecondary)
+            Text(String(format: "cleanup.appCount".localized, appManager.totalTerminableAppCount))
+                .font(theme.chromeStyle.compactValueFont)
+                .foregroundStyle(theme.inkSecondary)
         }
     }
 
@@ -81,11 +127,7 @@ struct CleanupTabView: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 ForEach(appManager.runningApps) { app in
-                    if app.id == AppGroup.pinnedGroupId {
-                        pinnedGroupSection(stub: app)
-                    } else {
-                        draggableAppRow(app)
-                    }
+                    runningAppRow(app)
                 }
             }
             .padding(.horizontal, 16)
@@ -93,92 +135,179 @@ struct CleanupTabView: View {
         }
     }
 
-    @ViewBuilder
-    private func draggableAppRow(_ app: RunningApp) -> some View {
-        let row = AppCardView(
+    private func runningAppRow(_ app: RunningApp) -> some View {
+        let canPin = CleanupPinnedGroupPolicy.canPin(app)
+        return AppCardView(
             app: app,
             isTerminating: terminatingApps.contains(app.id),
-            appManager: appManager
+            appManager: appManager,
+            showsPinControl: canPin,
+            isDraggedPlaceholder: dragController.isPlaceholder(for: app.id),
+            dragCoordinateSpaceName: canPin ? Self.dragSpaceName : nil,
+            onPin: canPin ? { pinAppWithFeedback(app) } : nil,
+            onDragChanged: canPin ? { value in
+                dragController.updateDrag(
+                    app: app,
+                    intent: .pin,
+                    translation: value.translation,
+                    pointerLocation: value.location
+                )
+            } : nil,
+            onDragEnded: canPin ? { _ in
+                dragController.endDrag(
+                    onPin: { pinAppWithFeedback($0) },
+                    onUnpin: { unpinAppWithFeedback($0) }
+                )
+            } : nil
         ) {
             terminateApp(app)
         }
+    }
 
-        if CleanupPinnedGroupPolicy.canPin(app),
-           let key = CleanupPinnedGroupPolicy.memberKey(for: app) {
-            row.draggable(key)
+    private var pinnedGroupSection: some View {
+        let members = appManager.pinnedRunningApps
+        return VStack(alignment: .leading, spacing: 0) {
+            pinnedGroupHeader(count: members.count)
+            if isPinnedExpanded && !members.isEmpty {
+                pinnedMembersList(members)
+            }
+        }
+        .background(
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: CleanupPinnedSectionFramePreferenceKey.self,
+                    value: geometry.frame(in: .named(Self.dragSpaceName))
+                )
+            }
+        )
+    }
+
+    @ViewBuilder
+    private func pinnedMembersList(_ members: [RunningApp]) -> some View {
+        if members.count > 5 {
+            ScrollView(showsIndicators: false) {
+                pinnedMembersStack(members)
+            }
+            .frame(maxHeight: 190)
         } else {
-            row
+            pinnedMembersStack(members)
         }
     }
 
-    private func pinnedGroupSection(stub: RunningApp) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            pinnedGroupHeader(stub: stub)
-            if isPinnedExpanded {
-                ForEach(appManager.pinnedRunningApps) { app in
-                    AppCardView(
-                        app: app,
-                        isTerminating: terminatingApps.contains(app.id),
-                        appManager: appManager,
-                        showsUnpinControl: true,
-                        onUnpin: { appManager.unpinApp(app) }
-                    ) {
-                        terminateApp(app)
+    private func pinnedMembersStack(_ members: [RunningApp]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(members) { app in
+                AppCardView(
+                    app: app,
+                    isTerminating: terminatingApps.contains(app.id),
+                    appManager: appManager,
+                    showsUnpinControl: true,
+                    isDraggedPlaceholder: dragController.isPlaceholder(for: app.id),
+                    dragCoordinateSpaceName: Self.dragSpaceName,
+                    onUnpin: { unpinAppWithFeedback(app) },
+                    onDragChanged: { value in
+                        dragController.updateDrag(
+                            app: app,
+                            intent: .unpin,
+                            translation: value.translation,
+                            pointerLocation: value.location
+                        )
+                    },
+                    onDragEnded: { _ in
+                        dragController.endDrag(
+                            onPin: { pinAppWithFeedback($0) },
+                            onUnpin: { unpinAppWithFeedback($0) }
+                        )
                     }
+                ) {
+                    terminateApp(app)
                 }
             }
         }
     }
 
-    private func pinnedGroupHeader(stub: RunningApp) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: isPinnedExpanded ? "chevron.down" : "chevron.right")
-                .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(theme.inkSecondary)
-                .frame(width: 10, height: 10)
+    private func pinnedGroupHeader(count: Int) -> some View {
+        let highlight = dragController.dropTargetHighlightProgress
+        let hasMembers = count > 0
+        return HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                Image(systemName: isPinnedExpanded && hasMembers ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(hasMembers ? theme.inkSecondary : theme.inkFaint.opacity(0.45))
+                    .frame(width: 10, height: 10)
 
-            Image(nsImage: stub.icon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 22, height: 22)
+                Image(systemName: "pin.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(
+                        highlight > 0.05 || hasMembers ? theme.accent : theme.inkFaint
+                    )
+                    .frame(width: 22, height: 22)
+            }
 
-            Text(stub.name)
+            Text("cleanup.pinnedGroup".localized)
                 .font(theme.chromeStyle.compactValueFont)
                 .foregroundStyle(theme.inkPrimary)
                 .lineLimit(1)
 
             Spacer(minLength: 8)
 
-            Text(String(format: "cleanup.appCount".localized, stub.processCount))
-                .font(theme.chromeStyle.compactValueFont)
-                .foregroundStyle(theme.inkSecondary)
+            if hasMembers {
+                Text(ByteFormatter.format(appManager.pinnedTotalMemoryBytes))
+                    .font(theme.chromeStyle.compactValueFont)
+                    .foregroundStyle(theme.inkSecondary)
+            }
 
-            pinnedBatchButton(count: stub.processCount)
+            Text(String(format: "cleanup.appCount".localized, count))
+                .font(theme.chromeStyle.compactLabelFont)
+                .foregroundStyle(theme.inkFaint)
+
+            pinnedBatchButton(count: count)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 6)
+        .background(pinnedHeaderBackground(highlight: highlight))
         .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isPinnedDropTargeted ? theme.rowHoverFill.opacity(0.55) : Color.clear)
+            GeometryReader { geometry in
+                Color.clear.preference(
+                    key: CleanupPinnedHeaderFramePreferenceKey.self,
+                    value: geometry.frame(in: .named(Self.dragSpaceName))
+                )
+            }
         )
+        .scaleEffect(dragController.dropTargetScale)
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onHover { hovering in
+            withAnimation(.easeInOut(duration: 0.15)) {
+                isPinnedHeaderHovered = hovering
+            }
+        }
         .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.2)) {
+            guard hasMembers else { return }
+            withAnimation(layoutAnimation) {
                 isPinnedExpanded.toggle()
             }
         }
-        .dropDestination(for: String.self, action: { keys, _ in
-            guard let key = keys.first else { return false }
-            let accepted = appManager.acceptPinnedDrop(payload: key)
-            if accepted {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isPinnedExpanded = true
-                }
+    }
+
+    @ViewBuilder
+    private func pinnedHeaderBackground(highlight: Double) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let hoverFill = isPinnedHeaderHovered ? theme.rowHoverFill.opacity(0.35) : Color.clear
+        ZStack {
+            shape.fill(hoverFill)
+            if highlight > 0.01 {
+                shape
+                    .fill(theme.accent.opacity(0.14 * highlight))
+                    .overlay(
+                        shape.stroke(theme.accent.opacity(0.55 * highlight), lineWidth: 1.0)
+                    )
+            } else if dragController.isActivelyDraggingForPin {
+                shape.stroke(
+                    theme.lineHairline.opacity(0.85),
+                    style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                )
             }
-            return accepted
-        }, isTargeted: { targeted in
-            isPinnedDropTargeted = targeted
-        })
+        }
     }
 
     @ViewBuilder
@@ -287,6 +416,24 @@ struct CleanupTabView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(theme.inkMuted)
             Spacer()
+        }
+    }
+
+    // MARK: - Actions
+
+    private func pinAppWithFeedback(_ app: RunningApp) {
+        withAnimation(layoutAnimation) {
+            appManager.pinApp(app)
+            isPinnedExpanded = true
+        }
+    }
+
+    private func unpinAppWithFeedback(_ app: RunningApp) {
+        withAnimation(layoutAnimation) {
+            appManager.unpinApp(app)
+            if appManager.pinnedRunningApps.isEmpty {
+                isPinnedExpanded = false
+            }
         }
     }
 

@@ -124,8 +124,10 @@
 "cleanup.backgroundProcesses" = "Background Processes";
 "cleanup.backgroundUnowned" = "Unattributed";
 "cleanup.pinnedGroup" = "Pinned Group";
+"cleanup.pinnedGroup.add" = "Add to Pinned Group";
 "cleanup.pinnedGroup.quitAll" = "Quit All Apps in Group";
 "cleanup.pinnedGroup.remove" = "Remove from Pinned Group";
+"cleanup.quitApp" = "Quit App";
 "cleanup.appNotResponding" = "App Not Responding";
 "cleanup.forceQuit" = "Force Quit";
 "cleanup.cancel" = "Cancel";

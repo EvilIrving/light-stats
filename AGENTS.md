@@ -180,6 +180,7 @@ Light Stats/
 │   ├── FanHardwarePolicy.swift      # noFanKeys → hide fan surfaces; read failures stay visible
 │   ├── BatteryHardwarePolicy.swift  # no internal battery → hide battery surfaces
 │   ├── CleanupPinnedGroupPolicy.swift # Cleanup pinned batch-quit group: keys, partition, plan
+│   ├── CleanupDragPhysics.swift     # Fixed-timestep spring physics, rubber-band, velocity tracking
 │   ├── ProcessTerminationPolicy.swift # Graceful-quit polling and orphaned-child cleanup policy
 │   ├── AppWindowPolicy.swift        # Which of our own windows are "real app" windows
 │   ├── SnapWindowEligibility.swift  # Three-layer "is this a real window" filter
@@ -246,6 +247,7 @@ Light Stats/
 │   ├── AIUsageCredentialStore.swift # API token Keychain facade
 │   ├── UsageWarmupManager.swift     # Opt-in fixed-interval keep-alive ping for Claude/Codex
 │   ├── AppMemoryManager.swift       # Process list + cleanup state
+│   ├── CleanupDragController.swift  # 1:1 drag tracking, velocity transfer, spring settling for Cleanup
 │   ├── SnapIslandViewModel.swift    # Island view state: layouts, hover, open progress
 │   ├── LocalizationManager.swift    # Language change broadcast
 │   ├── SystemAppFilter.swift        # Apple-signed app exclusion list
@@ -269,6 +271,7 @@ Light Stats/
 │   │   ├── DebugSnapshot.swift
 │   │   └── Components/
 │   │       ├── AppRowView.swift
+│   │       ├── CleanupDragOverlayRow.swift # Floating lifted row + frame keys for Cleanup drag
 │   │       ├── ProcessDetailRowView.swift  # One member line of an expanded app row
 │   │       ├── AIUsageCard.swift
 │   │       ├── Sparkline.swift             # SwiftUI trend mini-chart

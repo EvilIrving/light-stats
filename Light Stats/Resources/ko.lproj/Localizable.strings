@@ -126,8 +126,10 @@
 "cleanup.backgroundProcesses" = "백그라운드 프로세스";
 "cleanup.backgroundUnowned" = "소속 없음";
 "cleanup.pinnedGroup" = "고정 그룹";
+"cleanup.pinnedGroup.add" = "고정 그룹에 추가";
 "cleanup.pinnedGroup.quitAll" = "그룹 앱 종료";
 "cleanup.pinnedGroup.remove" = "고정 그룹에서 제거";
+"cleanup.quitApp" = "앱 종료";
 "cleanup.appNotResponding" = "앱이 응답하지 않음";
 "cleanup.forceQuit" = "강제 종료";
 "cleanup.cancel" = "취소";

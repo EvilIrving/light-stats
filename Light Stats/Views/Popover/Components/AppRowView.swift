@@ -15,8 +15,14 @@ struct AppCardView: View {
     let app: RunningApp
     var isTerminating: Bool = false
     let appManager: AppMemoryManager
+    var showsPinControl: Bool = false
     var showsUnpinControl: Bool = false
+    var isDraggedPlaceholder: Bool = false
+    var dragCoordinateSpaceName: String?
+    var onPin: (() -> Void)?
     var onUnpin: (() -> Void)?
+    var onDragChanged: ((DragGesture.Value) -> Void)?
+    var onDragEnded: ((DragGesture.Value) -> Void)?
     let onClose: () -> Void
 
     @Environment(\.theme) private var theme
@@ -30,7 +36,7 @@ struct AppCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            mainRow
+            interactiveMainRow
             if isExpanded {
                 memberList
             }
@@ -41,9 +47,48 @@ struct AppCardView: View {
         .onChange(of: app.allPids) { _, _ in
             updateGroupMembers()
         }
+        .onChange(of: appManager.sampleRevision) { _, _ in
+            if isExpanded {
+                updateGroupMembers()
+            }
+        }
+        .onChange(of: isExpanded) { _, expanded in
+            if expanded {
+                updateGroupMembers()
+            }
+        }
     }
 
     // MARK: - Main row
+
+    @ViewBuilder
+    private var interactiveMainRow: some View {
+        if let spaceName = dragCoordinateSpaceName,
+           let onDragChanged,
+           let onDragEnded {
+            mainRow
+                .background(rowFrameReporter(spaceName: spaceName))
+                .gesture(
+                    DragGesture(
+                        minimumDistance: CleanupDragPhysics.Constants.touchSlop,
+                        coordinateSpace: .named(spaceName)
+                    )
+                    .onChanged(onDragChanged)
+                    .onEnded(onDragEnded)
+                )
+        } else {
+            mainRow
+        }
+    }
+
+    private func rowFrameReporter(spaceName: String) -> some View {
+        GeometryReader { geometry in
+            Color.clear.preference(
+                key: CleanupRowFramesPreferenceKey.self,
+                value: [app.id: geometry.frame(in: .named(spaceName))]
+            )
+        }
+    }
 
     private var mainRow: some View {
         HStack(spacing: rowHSpacing) {
@@ -68,6 +113,7 @@ struct AppCardView: View {
         .padding(.vertical, 6)
         .background(rowHoverBackground)
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .opacity(isDraggedPlaceholder ? 0.22 : 1.0)
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.15)) {
                 isHovered = hovering
@@ -121,6 +167,19 @@ struct AppCardView: View {
                     .buttonStyle(.plain)
                     .frame(minWidth: 18, minHeight: 20)
                     .help("cleanup.pinnedGroup.remove".localized)
+                } else if showsPinControl, let onPin {
+                    Button(action: onPin) {
+                        Image(systemName: "pin")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(theme.inkSecondary)
+                            .padding(2)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 18, minHeight: 20)
+                    .opacity(isHovered ? 0.9 : 0)
+                    .allowsHitTesting(isHovered)
+                    .help("cleanup.pinnedGroup.add".localized)
                 }
                 if app.isTerminable {
                     Button(action: onClose) {
@@ -133,7 +192,7 @@ struct AppCardView: View {
                     .buttonStyle(.plain)
                     .frame(minWidth: 20, minHeight: 20)
                     .allowsHitTesting(true)
-                    .help("关闭应用")
+                    .help("cleanup.quitApp".localized)
                 }
             }
         }

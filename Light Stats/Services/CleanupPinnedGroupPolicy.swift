@@ -86,6 +86,56 @@ enum CleanupPinnedGroupPolicy {
         return (top, pinnedMembers)
     }
 
+    /// Sort normal app rows by memory descending (tie-broken by display name) with the
+    /// background row last. Drops any pinned stub row.
+    static func sortedGroups(_ groups: [AppGroup]) -> [AppGroup] {
+        var background: AppGroup?
+        var normal: [AppGroup] = []
+        var seenPids = Set<pid_t>()
+
+        for group in groups {
+            if group.id == AppGroup.pinnedGroupId {
+                continue
+            }
+            guard seenPids.insert(group.id).inserted else { continue }
+            if group.id == AppGroup.backgroundGroupId {
+                background = group
+            } else {
+                normal.append(group)
+            }
+        }
+
+        normal.sort { lhs, rhs in
+            if lhs.totalMemoryBytes == rhs.totalMemoryBytes {
+                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
+            return lhs.totalMemoryBytes > rhs.totalMemoryBytes
+        }
+
+        if let background {
+            normal.append(background)
+        }
+        return normal
+    }
+
+    /// Re-combine top and pinned lists, restore memory sort order, and partition with `pinnedKeys`.
+    /// Prevents losing existing pinned members on incremental pin/unpin operations.
+    static func repartition(
+        top: [AppGroup],
+        pinnedMembers: [AppGroup],
+        pinnedKeys: Set<String>
+    ) -> (top: [AppGroup], pinnedMembers: [AppGroup]) {
+        let merged = sortedGroups(top + pinnedMembers)
+        return partition(merged, pinnedKeys: pinnedKeys)
+    }
+
+    /// Total memory held by currently running pinned members.
+    static func totalMemoryBytes(pinnedMembers: [AppGroup]) -> UInt64 {
+        pinnedMembers.reduce(UInt64(0)) { sum, app in
+            sum &+ app.totalMemoryBytes
+        }
+    }
+
     /// Count currently running members only — also "how many this batch can quit".
     static func runningMemberCount(pinnedMembers: [AppGroup]) -> Int {
         pinnedMembers.count

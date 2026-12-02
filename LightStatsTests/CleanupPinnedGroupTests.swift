@@ -134,17 +134,75 @@ final class CleanupPinnedGroupTests: XCTestCase {
         XCTAssertEqual(plan.map(\.id), [1, 3])
     }
 
+    func testRepartitionPreservesExistingPinnedMembersWhenPinningSecondApp() {
+        let safari = makeApp(id: 1, name: "Safari", terminable: true, bundleId: "com.apple.Safari", memory: 500)
+        let chrome = makeApp(id: 2, name: "Chrome", terminable: true, bundleId: "com.google.Chrome", memory: 900)
+        let mail = makeApp(id: 3, name: "Mail", terminable: true, bundleId: "com.apple.mail", memory: 200)
+
+        let first = CleanupPinnedGroupPolicy.partition([chrome, safari, mail], pinnedKeys: ["com.apple.Safari"])
+        let second = CleanupPinnedGroupPolicy.repartition(
+            top: first.top,
+            pinnedMembers: first.pinnedMembers,
+            pinnedKeys: ["com.apple.Safari", "com.google.Chrome"]
+        )
+
+        XCTAssertEqual(second.top.map(\.bundleIdentifier), ["com.apple.mail"])
+        XCTAssertEqual(
+            second.pinnedMembers.map(\.bundleIdentifier),
+            ["com.google.Chrome", "com.apple.Safari"],
+            "追加固定第二个应用时，已固定的第一个应用不得丢失，且保持按内存降序"
+        )
+    }
+
+    func testRepartitionRestoresUnpinnedAppInMemorySortedOrder() {
+        let chrome = makeApp(id: 1, name: "Chrome", terminable: true, bundleId: "com.google.Chrome", memory: 900)
+        let safari = makeApp(id: 2, name: "Safari", terminable: true, bundleId: "com.apple.Safari", memory: 500)
+        let mail = makeApp(id: 3, name: "Mail", terminable: true, bundleId: "com.apple.mail", memory: 200)
+        let background = makeApp(
+            id: AppGroup.backgroundGroupId,
+            name: "Background",
+            terminable: false,
+            bundleId: nil,
+            memory: 2_000
+        )
+
+        let initial = CleanupPinnedGroupPolicy.partition(
+            [chrome, safari, mail, background],
+            pinnedKeys: ["com.google.Chrome", "com.apple.Safari"]
+        )
+        let afterUnpin = CleanupPinnedGroupPolicy.repartition(
+            top: initial.top,
+            pinnedMembers: initial.pinnedMembers,
+            pinnedKeys: ["com.apple.Safari"]
+        )
+
+        XCTAssertEqual(
+            afterUnpin.top.map(\.id),
+            [chrome.id, mail.id, AppGroup.backgroundGroupId],
+            "移出固定分组的应用应立即按内存降序回到运行列表，后台进程仍在末尾"
+        )
+        XCTAssertEqual(afterUnpin.pinnedMembers.map(\.bundleIdentifier), ["com.apple.Safari"])
+    }
+
+    func testTotalMemoryBytesSumsPinnedMembers() {
+        let a = makeApp(id: 1, name: "A", terminable: true, bundleId: "a", memory: 400)
+        let b = makeApp(id: 2, name: "B", terminable: true, bundleId: "b", memory: 600)
+        XCTAssertEqual(CleanupPinnedGroupPolicy.totalMemoryBytes(pinnedMembers: [a, b]), 1_000)
+        XCTAssertEqual(CleanupPinnedGroupPolicy.totalMemoryBytes(pinnedMembers: []), 0)
+    }
+
     private func makeApp(
         id: pid_t,
         name: String,
         terminable: Bool,
-        bundleId: String?
+        bundleId: String?,
+        memory: UInt64 = 1_024
     ) -> AppGroup {
         AppGroup(
             id: id,
             name: name,
             icon: icon,
-            totalMemoryBytes: 1_024,
+            totalMemoryBytes: memory,
             processCount: 1,
             allPids: id > 0 ? [id] : [],
             terminablePids: terminable && id > 0 ? [id] : [],

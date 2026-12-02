@@ -126,8 +126,10 @@
 "cleanup.backgroundProcesses" = "后台进程";
 "cleanup.backgroundUnowned" = "无归属";
 "cleanup.pinnedGroup" = "固定分组";
+"cleanup.pinnedGroup.add" = "加入固定分组";
 "cleanup.pinnedGroup.quitAll" = "退出分组内所有应用";
 "cleanup.pinnedGroup.remove" = "移出固定分组";
+"cleanup.quitApp" = "退出应用";
 "cleanup.appNotResponding" = "应用未响应";
 "cleanup.forceQuit" = "强制退出";
 "cleanup.cancel" = "取消";
