@@ -76,7 +76,7 @@ actor DiagnosticReportService {
                 battery: battery,
                 batteryReasons: batteryReasons,
                 cpuTemperature: SMCInfo.getCPUTemperatureProbe(),
-                fan: SMCInfo.getFanProbe(),
+                fan: SMCInfo.getFanProbe(forceRefresh: true),
                 gpu: GPUInfo.getGPUUsageProbe()
             )
             await DiagnosticLogService.shared.flush()

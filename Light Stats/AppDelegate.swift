@@ -306,80 +306,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             }
             .store(in: &cancellables)
 
-        // Update status bar text when values change
-        Publishers.CombineLatest4(
-            monitor.$cpuUsage,
-            monitor.$gpuUsage,
-            monitor.$memoryUsage,
-            monitor.$diskAvailable
-        )
-        .combineLatest(
-            Publishers.CombineLatest(
-                Publishers.CombineLatest3(
-                    monitor.$networkUpload,
-                    monitor.$networkDownload,
-                    monitor.$fanSpeed
-                ),
-                Publishers.CombineLatest(
-                    monitor.$hasFanHardware,
-                    monitor.$hasBatteryHardware
-                )
-            )
-        )
+        // Update status bar once per atomic monitoring snapshot
+        monitor.statusBarMetricsPublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] snapshot in
+                self?.updateStatusBarText(snapshot: snapshot)
+            }
+            .store(in: &cancellables)
+
+        // Reflect status-bar visibility/separator toggles immediately without waiting for the next poll
+        Publishers.MergeMany([
+            settings.$showLogo.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showCPU.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showGPU.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showMemory.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showDisk.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showNetwork.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showFan.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showBattery.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showHealth.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$showStatusBarSeparator.dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            settings.$statusBarSeparatorWidth.dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ])
         .receive(on: DispatchQueue.main)
-        .sink { [weak self] values in
-            let (main, networkAndHardware) = values
-            let (cpu, gpu, memory, disk) = main
-            let (network, _) = networkAndHardware
-            let (upload, download, fan) = network
-            self?.updateStatusBarText(
-                cpu: cpu,
-                gpu: gpu,
-                memory: memory,
-                disk: disk,
-                upload: upload,
-                download: download,
-                fan: fan
-            )
+        .sink { [weak self] in
+            guard let self else { return }
+            self.updateStatusBarText(snapshot: self.monitor.currentStatusBarSnapshot)
         }
         .store(in: &cancellables)
     }
 
-    private func updateStatusBarText(
-        cpu: Double,
-        gpu: Double?,
-        memory: Double,
-        disk: UInt64,
-        upload: Double,
-        download: Double,
-        fan: Int?
-    ) {
-        // Update status bar view（电池随每周期刷新，直接从 monitor 取最新值）
+    private func updateStatusBarText(snapshot: StatusBarSnapshot) {
         statusBarView?.updateValues(
             metrics: StatusBarView.Metrics(
-                cpu: cpu,
-                gpu: gpu,
-                memory: memory,
-                disk: disk,
-                upload: upload,
-                download: download,
-                fan: fan,
-                battery: monitor.battery,
-                health: monitor.health,
-                hasFanHardware: monitor.hasFanHardware,
-                hasBatteryHardware: monitor.hasBatteryHardware
+                cpu: snapshot.cpu,
+                gpu: snapshot.gpu,
+                memory: snapshot.memory,
+                disk: snapshot.disk,
+                upload: snapshot.upload,
+                download: snapshot.download,
+                fan: snapshot.fan,
+                battery: snapshot.battery,
+                health: snapshot.health,
+                hasFanHardware: snapshot.hasFanHardware,
+                hasBatteryHardware: snapshot.hasBatteryHardware
             ),
             settings: settings
         )
 
-        // Update status item width
         let newWidth = StatusBarView.calculateWidth(
             settings: settings,
-            hasFanHardware: monitor.hasFanHardware,
-            hasBatteryHardware: monitor.hasBatteryHardware
+            hasFanHardware: snapshot.hasFanHardware,
+            hasBatteryHardware: snapshot.hasBatteryHardware
         )
-        statusItem?.length = newWidth
-        statusBarView?.frame.size.width = newWidth
+        if let item = statusItem, abs(item.length - newWidth) > 0.01 {
+            item.length = newWidth
+        }
+        if let view = statusBarView, abs(view.frame.size.width - newWidth) > 0.01 {
+            view.frame.size.width = newWidth
+        }
     }
 
     // MARK: - Actions
@@ -538,9 +523,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         )
         panelAnchor = source == "hotkey" ? .pointer : .statusItem
         AIUsageMonitor.shared.refreshIfStale()
+        monitor.setPopoverVisible(true)
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        monitor.setPopoverVisible(true)
         displayControlManager.setPanelVisible(true)
         // 面板一打开即预热进程内存扫描，用户从 Overview 切到 Cleanup 时数据已就绪。
         // Cleanup 页的 onAppear/onDisappear 仍会幂等地接管 start/stop。
@@ -613,8 +598,8 @@ extension AppDelegate {
             titlebarGestureService.stop()
             removeWindowControlsStatusItem()
         }
+        // `syncWindowSnapPipeline()` already invokes `syncWindowPreviewPipeline(configuration)`.
         syncWindowSnapPipeline()
-        syncWindowPreviewPipeline(settings.windowSnap)
     }
 
     private func startWindowSnapHotKeysOrPrompt() {
@@ -700,6 +685,7 @@ extension AppDelegate {
 
     func stopRuntimeServices() {
         statusBarView?.stopFanAnimation()
+        monitor.flushPendingTrendBucket()
         monitor.stopMonitoring()
         appMemoryManager.stopMonitoring()
         displayControlManager.stop()

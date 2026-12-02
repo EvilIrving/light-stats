@@ -254,10 +254,10 @@ final class FindMouseService: FindMouseControlling {
     }
 
     private func makeTap() -> (CFMachPort, CFRunLoopSource)? {
-        // Modifier-only triggers use flagsChanged; recorded shortcuts use
-        // keyDown/keyUp. Mouse movement follows the pointer. All listen-only.
+        // Modifier-only triggers use flagsChanged; recorded shortcuts use keyDown/keyUp.
+        // Mouse movement is monitored only while the spotlight overlay is visible so idle
+        // pointer travel never wakes this event tap.
         let mask = (1 << CGEventType.flagsChanged.rawValue)
-            | (1 << CGEventType.mouseMoved.rawValue)
             | (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
             | (1 << CGEventType.leftMouseDown.rawValue)
@@ -322,8 +322,6 @@ final class FindMouseService: FindMouseControlling {
             dismissSpotlightIfActive()
         case .keyUp:
             handleKeyUp(event)
-        case .mouseMoved:
-            handleMouseMoved()
         case .leftMouseDown, .rightMouseDown, .otherMouseDown:
             cancelPendingDoubleTap()
             dismissSpotlightIfActive()
@@ -472,7 +470,9 @@ final class FindMouseService: FindMouseControlling {
 
     @MainActor
     private func showSpotlight() {
-        spotlight.show()
+        spotlight.show { [weak self] in
+            self?.handleMouseMoved()
+        }
         scheduleSpotlightIdleTimeout()
     }
 
@@ -520,8 +520,11 @@ private final class FindMouseSpotlightController {
     private static let dimAlpha: CGFloat = 0.72
 
     private var windows: [NSWindow] = []
+    private var globalMouseMonitor: Any?
+    private var localMouseMonitor: Any?
 
-    func show() {
+    func show(onMouseMoved: @escaping @Sendable () -> Void) {
+        removeMouseMonitors()
         windows.forEach { $0.orderOut(nil) }
         windows = NSScreen.screens.map { screen in
             let view = SpotlightDimView(radius: Self.spotlightRadius, dimAlpha: Self.dimAlpha)
@@ -543,6 +546,13 @@ private final class FindMouseSpotlightController {
             return window
         }
         updateCursor()
+        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { _ in
+            onMouseMoved()
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { event in
+            onMouseMoved()
+            return event
+        }
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.15
@@ -565,6 +575,7 @@ private final class FindMouseSpotlightController {
     }
 
     func hide() {
+        removeMouseMonitors()
         let fading = windows
         windows = []
         guard !fading.isEmpty else { return }
@@ -578,6 +589,17 @@ private final class FindMouseSpotlightController {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
             fading.forEach { $0.orderOut(nil) }
+        }
+    }
+
+    private func removeMouseMonitors() {
+        if let globalMouseMonitor {
+            NSEvent.removeMonitor(globalMouseMonitor)
+            self.globalMouseMonitor = nil
+        }
+        if let localMouseMonitor {
+            NSEvent.removeMonitor(localMouseMonitor)
+            self.localMouseMonitor = nil
         }
     }
 }

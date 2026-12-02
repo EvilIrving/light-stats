@@ -14,7 +14,7 @@ struct PopoverContentView: View {
     @ObservedObject private var localization = LocalizationManager.shared
     @ObservedObject private var settings = SettingsManager.shared
     @ObservedObject private var license = LicenseManager.shared
-    @EnvironmentObject var monitor: SystemMonitor
+    @ObservedObject private var panelVisibility = SystemMonitor.shared.visibility
     @Environment(\.openSettings) private var openSettingsAction
     @State private var hoveredIcon: String?
 
@@ -152,7 +152,7 @@ struct PopoverContentView: View {
                 sceneID: definition.background,
                 appearance: settings.themeAppearance(for: settings.appTheme),
                 cornerRadius: 12,
-                isVisible: monitor.popoverVisible
+                isVisible: panelVisibility.isVisible
             )
             .ignoresSafeArea()
         )

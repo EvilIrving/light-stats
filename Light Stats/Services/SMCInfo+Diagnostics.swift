@@ -5,9 +5,10 @@
 
 import Foundation
 
-extension SMCInfo {
+nonisolated extension SMCInfo {
     /// Gracefully tear down the persistent SMC connection at app termination.
     static func shutdown() {
+        fanProbeCache.reset()
         invalidateConnection()
     }
 

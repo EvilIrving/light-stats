@@ -42,7 +42,7 @@ final class StatusBarView: NSView {
 
     private var displayItems: [DisplayItem] = []
 
-    private struct DisplayItem {
+    private struct DisplayItem: Equatable {
         let value: String
         let label: String
         let width: CGFloat
@@ -121,11 +121,28 @@ final class StatusBarView: NSView {
         var hasBatteryHardware: Bool
     }
 
+    private struct RenderSignature: Equatable {
+        let items: [DisplayItem]
+        let drawsSeparator: Bool
+        let separatorWidth: CGFloat
+    }
+
+    private var lastRenderedSignature: RenderSignature?
+    private(set) var renderCount = 0
+
     func updateValues(metrics: Metrics, settings: any SettingsManaging) {
         applyChrome(settings)
         displayItems = makeDisplayItems(metrics: metrics, settings: settings)
         fanRPM = (settings.showFan && metrics.hasFanHardware) ? metrics.fan : nil
-        renderAndApply()
+        let signature = RenderSignature(
+            items: displayItems,
+            drawsSeparator: drawsSeparator,
+            separatorWidth: separatorWidth
+        )
+        if signature != lastRenderedSignature {
+            lastRenderedSignature = signature
+            renderAndApply()
+        }
         syncFanLayer()
     }
 
@@ -328,6 +345,7 @@ final class StatusBarView: NSView {
     /// The dormant traffic-colour path breaks the template contract (tint would wash out
     /// blue/green), so it draws with appearance-resolved colours instead when re-enabled.
     private func renderAndApply() {
+        renderCount += 1
         hostButton?.image = renderImage()
     }
 

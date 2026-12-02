@@ -20,6 +20,8 @@ actor MetricTrendStore {
     private let fileURL: URL
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
+    private var cachedSamples: [MetricTrendSample]?
+    private var directoryPrepared = false
 
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
@@ -41,42 +43,68 @@ actor MetricTrendStore {
 
     func load(referenceDate: Date = Date()) -> [MetricTrendSample] {
         do {
-            return retained(try readSamples(), referenceDate: referenceDate)
+            let loaded = retained(try readSamples(), referenceDate: referenceDate)
+            cachedSamples = loaded
+            return loaded
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            cachedSamples = []
             return []
         } catch {
             Self.logger.error("Metric trend history read failed: \(error.localizedDescription)")
+            cachedSamples = []
             return []
         }
     }
 
     func save(_ sample: MetricTrendSample, referenceDate: Date = Date()) {
-        var samples: [MetricTrendSample]
-        do {
-            samples = try readSamples()
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            samples = []
-        } catch {
-            Self.logger.error("Metric trend history recovery failed: \(error.localizedDescription)")
-            samples = []
+        saveBatch([sample], referenceDate: referenceDate)
+    }
+
+    /// Merges one or more samples into the cached history and writes once to disk.
+    func saveBatch(_ newSamples: [MetricTrendSample], referenceDate: Date = Date()) {
+        guard !newSamples.isEmpty else { return }
+        var samples = currentSamples()
+        for sample in newSamples {
+            samples.removeAll { isSameTimestamp($0.timestamp, sample.timestamp) }
+            samples.append(sample)
         }
-
-        samples.removeAll { isSameTimestamp($0.timestamp, sample.timestamp) }
-        samples.append(sample)
         samples = retained(samples, referenceDate: referenceDate)
+        cachedSamples = samples
 
         do {
-            let directoryURL = fileURL.deletingLastPathComponent()
-            try fileManager.createDirectory(
-                at: directoryURL,
-                withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700]
-            )
-            try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
+            if !directoryPrepared {
+                let directoryURL = fileURL.deletingLastPathComponent()
+                try fileManager.createDirectory(
+                    at: directoryURL,
+                    withIntermediateDirectories: true,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directoryURL.path)
+                directoryPrepared = true
+            }
             try encoder.encode(samples).write(to: fileURL, options: .atomic)
             try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
         } catch {
+            directoryPrepared = false
             Self.logger.error("Metric trend history write failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func currentSamples() -> [MetricTrendSample] {
+        if let cachedSamples {
+            return cachedSamples
+        }
+        do {
+            let loaded = try readSamples()
+            cachedSamples = loaded
+            return loaded
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            cachedSamples = []
+            return []
+        } catch {
+            Self.logger.error("Metric trend history recovery failed: \(error.localizedDescription)")
+            cachedSamples = []
+            return []
         }
     }
 

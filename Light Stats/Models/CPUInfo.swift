@@ -10,7 +10,7 @@ import Foundation
 // MARK: - Core Topology (Apple Silicon P/E cores)
 
 /// Represents P-core and E-core counts on Apple Silicon
-struct CoreTopology {
+nonisolated struct CoreTopology: Sendable {
     let performanceCores: Int  // P-cores
     let efficiencyCores: Int   // E-cores
     let totalCores: Int
@@ -32,7 +32,7 @@ struct CoreTopology {
 // MARK: - Load Average
 
 /// System load average (1, 5, 15 minutes)
-struct LoadAverage {
+nonisolated struct LoadAverage: Sendable {
     let load1: Double
     let load5: Double
     let load15: Double
@@ -53,7 +53,7 @@ struct LoadAverage {
 
 // MARK: - CPU Info
 
-final class CPUInfo: @unchecked Sendable {
+nonisolated final class CPUInfo: @unchecked Sendable {
 
     private var previousTicks: (user: UInt64, system: UInt64, idle: UInt64, nice: UInt64) = (0, 0, 0, 0)
     private var previousCoreTicks: [(user: UInt64, system: UInt64, idle: UInt64, nice: UInt64)] = []

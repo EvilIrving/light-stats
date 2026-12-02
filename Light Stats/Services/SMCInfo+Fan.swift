@@ -9,7 +9,32 @@
 
 import Foundation
 
-extension SMCInfo {
+nonisolated extension SMCInfo {
+
+    /// Caches confirmed fanless-hardware probes so fanless Macs do not teardown and
+    /// reopen AppleSMC on every sampling tick. Transient read errors are never cached.
+    final class FanProbeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cachedFanlessProbe: FanProbe?
+
+        func cachedProbe() -> FanProbe? {
+            lock.withLock { cachedFanlessProbe }
+        }
+
+        func record(_ probe: FanProbe) {
+            lock.withLock {
+                if probe.reasonCode == FanReason.noFanKeys {
+                    cachedFanlessProbe = probe
+                } else {
+                    cachedFanlessProbe = nil
+                }
+            }
+        }
+
+        func reset() {
+            lock.withLock { cachedFanlessProbe = nil }
+        }
+    }
 
     // MARK: - Fan probe
 
@@ -54,7 +79,10 @@ extension SMCInfo {
 
     /// 风扇探测：值 + 「为什么没有值」。调用方要读数时用 `getFanSpeed()`；
     /// 支持报告要解释原因时用本方法。
-    static func getFanProbe() -> FanProbe {
+    static func getFanProbe(forceRefresh: Bool = false) -> FanProbe {
+        if !forceRefresh, let cached = fanProbeCache.cachedProbe() {
+            return cached
+        }
         guard ensureConnection() else {
             let probe = FanProbe(
                 rpm: nil,
@@ -80,6 +108,7 @@ extension SMCInfo {
                 fanCountFromSMC: first.fanCount,
                 keys: first.probes
             )
+            fanProbeCache.record(probe)
             Self.recordProbe(
                 operation: "fanSpeed",
                 status: .success,
@@ -120,6 +149,7 @@ extension SMCInfo {
             fanCountFromSMC: retry.fanCount ?? first.fanCount,
             keys: retry.probes.isEmpty ? first.probes : retry.probes
         )
+        fanProbeCache.record(probe)
         Self.recordProbe(
             operation: "fanSpeed",
             status: probe.rpm == nil ? .unavailable : .success,

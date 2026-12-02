@@ -198,31 +198,32 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         canPerform(.action(action))
     }
 
-    func canPerform(_ target: SnapTarget) -> Bool {
-        if case .visibility(let command) = target {
-            // `restore` with nothing hidden would be a no-op, so its menu item stays disabled.
-            return !command.requiresHiddenApplications || visibility.hiddenCount > 0
-        }
-        guard checkPermission(promptIfNeeded: false),
-              let processID = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return false }
-        return canPerform(target, forApplication: processID)
+    let menuValidationLock = NSLock()
+    var menuValidationCache: MenuValidationCache?
+
+    var hiddenApplicationCount: Int { visibility.hiddenCount }
+
+    func isWindowFullScreen(_ window: AXUIElement) -> Bool {
+        isFullScreen(window) == true
     }
 
-    func canPerform(_ action: WindowSnapAction, forApplication processID: pid_t) -> Bool {
-        canPerform(.action(action), forApplication: processID)
+    func isWindowMinimized(_ window: AXUIElement) -> Bool {
+        isMinimized(window) == true
     }
 
-    func canPerform(_ target: SnapTarget, forApplication processID: pid_t) -> Bool {
-        if let action = target.action, action.isWindowControl {
-            return WindowControlService.canPerform(action, processID: processID)
+    func canRestoreWindow(_ window: AXUIElement) -> Bool {
+        guard let key = windowKey(for: window),
+              let current = WindowFrameResolver.frame(of: window)?.frame else { return false }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return history.canRestore(key: key, currentFrame: current)
+    }
+
+    func supportsNativeCommand(for target: SnapTarget, processID: pid_t) -> Bool {
+        guard let command = nativeCommand(for: target, configuration: currentConfiguration()) else {
+            return false
         }
-        if case .visibility(let command) = target {
-            return !command.requiresHiddenApplications || visibility.hiddenCount > 0
-        }
-        guard checkPermission(promptIfNeeded: false),
-              let window = focusedWindow(forApplication: processID),
-              rejection(for: window, processID: processID) == nil else { return false }
-        return canPlace(target, on: window, processID: processID)
+        return nativeTiling.supports(command, processID: processID)
     }
 
     /// Frame a target will produce for a window, in Cocoa space, for the swipe gesture's preview.
@@ -500,7 +501,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
 
     /// Whether the target can be performed on this window at all. Menu validation reads this, so it
     /// must stay cheap and must not move anything.
-    private func canPlace(_ target: SnapTarget, on window: AXUIElement, processID: pid_t) -> Bool {
+    func canPlace(_ target: SnapTarget, on window: AXUIElement, processID: pid_t) -> Bool {
         guard isFullScreen(window) != true else { return false }
 
         switch target {
