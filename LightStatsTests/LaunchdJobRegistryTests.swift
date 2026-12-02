@@ -96,4 +96,59 @@ final class LaunchdJobRegistryTests: XCTestCase {
         )
         XCTAssertNil(registry.label(forProgramPath: "/opt/example/missing"))
     }
+
+    func testSymlinkedProgramIndexesBothLinkAndPhysicalPath() throws {
+        let realDir = directory.appendingPathComponent("159.0")
+        try FileManager.default.createDirectory(at: realDir, withIntermediateDirectories: true)
+        let realBin = realDir.appendingPathComponent("Updater")
+        FileManager.default.createFile(atPath: realBin.path, contents: Data())
+        let currentLink = directory.appendingPathComponent("Current")
+        try FileManager.default.createSymbolicLink(at: currentLink, withDestinationURL: realDir)
+        let linkedBin = currentLink.appendingPathComponent("Updater").path
+        let physicalBin = (linkedBin as NSString).resolvingSymlinksInPath
+
+        write("updater.plist", [
+            "Label": "com.google.GoogleUpdater.wake",
+            "ProgramArguments": [linkedBin]
+        ])
+
+        let snapshot = LaunchdJobRegistry.snapshot(in: [directory.path])
+        XCTAssertEqual(snapshot.label(forProgramPath: linkedBin), "com.google.GoogleUpdater.wake")
+        XCTAssertEqual(snapshot.label(forProgramPath: physicalBin), "com.google.GoogleUpdater.wake")
+    }
+
+    func testInterpreterJobMatchesScriptArgumentAndWorkingDirectoryWithoutClaimingShell() {
+        write("tmex.plist", [
+            "Label": "com.tmex.tmex",
+            "ProgramArguments": ["/bin/bash", "/Users/actor/Library/Application Support/tmex/run.sh"],
+            "WorkingDirectory": "/Users/actor/Library/Application Support/tmex"
+        ])
+
+        let snapshot = LaunchdJobRegistry.snapshot(in: [directory.path])
+        XCTAssertNil(snapshot.label(forProgramPath: "/bin/bash"))
+        XCTAssertEqual(
+            snapshot.label(
+                forProgramPath: "/bin/bash",
+                arguments: ["/Users/actor/Library/Application Support/tmex/run.sh"]
+            ),
+            "com.tmex.tmex"
+        )
+        XCTAssertEqual(
+            snapshot.label(
+                forProgramPath: "/Users/actor/.bun/bin/bun",
+                arguments: ["/Users/actor/Library/Application Support/tmex/runtime/server.js"]
+            ),
+            "com.tmex.tmex"
+        )
+    }
+
+    func testGenericWorkingDirectoryIsNotIndexed() {
+        write("generic.plist", [
+            "Label": "com.example.tmp",
+            "ProgramArguments": ["/bin/sh"],
+            "WorkingDirectory": "/tmp"
+        ])
+        let snapshot = LaunchdJobRegistry.snapshot(in: [directory.path])
+        XCTAssertNil(snapshot.label(forProgramPath: "/Users/actor/.bun/bin/bun", arguments: ["/tmp/other.js"]))
+    }
 }

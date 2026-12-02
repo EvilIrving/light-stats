@@ -183,8 +183,8 @@ final class AppMemoryManager: ObservableObject {
         guard !Task.isCancelled else { return }
 
         let registry = launchdJobRegistry
-        let (launchdTable, detailedInfo) = await Task.detached(priority: .userInitiated) {
-            (registry.snapshotTable(), MemoryInfo.getDetailedMemoryInfo())
+        let (launchdSnapshot, detailedInfo) = await Task.detached(priority: .userInitiated) {
+            (registry.snapshot(), MemoryInfo.getDetailedMemoryInfo())
         }.value
         guard !Task.isCancelled else { return }
 
@@ -195,7 +195,7 @@ final class AppMemoryManager: ObservableObject {
         let built = buildAppGroups(
             guiApps: guiApps,
             topProcesses: topProcesses,
-            launchdTable: launchdTable
+            launchdSnapshot: launchdSnapshot
         )
 
         runningApps = built.apps
@@ -418,11 +418,14 @@ final class AppMemoryManager: ObservableObject {
     }
 
     private var installedOwnerCache: [String: BackgroundOwnerPolicy.Owner?] = [:]
+}
 
-    private func buildAppGroups(
+private extension AppMemoryManager {
+
+    func buildAppGroups(
         guiApps: [NSRunningApplication],
         topProcesses: [TopProcessInfo],
-        launchdTable: [String: String]
+        launchdSnapshot: LaunchdJobRegistry.Snapshot
     ) -> (apps: [AppGroup], pinnedMembers: [AppGroup]) {
         let monitoredApps = buildMonitoredAppCandidates(from: guiApps)
         var monitoredByKey: [String: MonitoredAppCandidate] = [:]
@@ -447,7 +450,7 @@ final class AppMemoryManager: ObservableObject {
         }
 
         var accumulators: [String: AppGroupAccumulator] = [:]
-        var backgroundAccumulator = BackgroundProcessAccumulator(defaultIcon: defaultGearIcon)
+        var backgroundProcesses: [TopProcessInfo] = []
         let pidToBundleInfo = Dictionary(topProcesses.map { ($0.pid, $0.bundleInfo) }, uniquingKeysWith: { first, _ in first })
         let parentByPid = Dictionary(topProcesses.map { ($0.pid, $0.parentPid) }, uniquingKeysWith: { first, _ in first })
 
@@ -475,11 +478,19 @@ final class AppMemoryManager: ObservableObject {
                 processBundleInfo,
                 processName: ChildProcessDisplayPolicy.executableName(forCommand: process.command)
             ) {
-                backgroundAccumulator.add(
-                    process,
-                    owner: backgroundOwner(for: process, launchdTable: launchdTable)
-                )
+                backgroundProcesses.append(process)
             }
+        }
+
+        var backgroundAccumulator = BackgroundProcessAccumulator(defaultIcon: defaultGearIcon)
+        let backgroundOwners = BackgroundOwnerPolicy.resolveOwners(
+            for: backgroundProcesses,
+            parentByPid: parentByPid
+        ) { process in
+            backgroundOwner(for: process, launchdSnapshot: launchdSnapshot)
+        }
+        for process in backgroundProcesses {
+            backgroundAccumulator.add(process, owner: backgroundOwners[process.pid])
         }
 
         var groups = accumulators.values.compactMap { $0.makeAppGroup() }
@@ -492,36 +503,43 @@ final class AppMemoryManager: ObservableObject {
         return (split.top, split.pinnedMembers)
     }
 
-    /// The installed application behind a process that no running application claims.
+    /// The installed application or launchd service behind a process that no running application claims.
     ///
-    /// A background process is attributed through the applications that are installed, not only the
-    /// ones that are running: a helper's executable lives inside its application bundle, and a
-    /// privileged helper names its product in its launchd job label.
-    private func backgroundOwner(
+    /// A background process is attributed through installed applications first (bundle id or launchd
+    /// job label), then falls back to the launchd service name when a plist owns a non-bundled daemon.
+    func backgroundOwner(
         for process: TopProcessInfo,
-        launchdTable: [String: String]
+        launchdSnapshot: LaunchdJobRegistry.Snapshot
     ) -> BackgroundOwnerPolicy.Owner? {
-        let label = launchdTable[process.command]
-        return BackgroundOwnerPolicy.owner(for: process, launchdLabel: label) { bundleIdentifier in
-            if let cached = installedOwnerCache[bundleIdentifier] {
-                return cached
-            }
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
-            else {
-                installedOwnerCache[bundleIdentifier] = .some(nil)
-                return nil
-            }
-            let name = FileManager.default.displayName(atPath: url.path)
-            let owner = BackgroundOwnerPolicy.Owner(
-                key: bundleIdentifier,
-                name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name
-            )
-            installedOwnerCache[bundleIdentifier] = owner
-            return owner
+        let label = launchdSnapshot.label(forProgramPath: process.command, arguments: process.arguments)
+        if let appOwner = BackgroundOwnerPolicy.owner(
+            for: process,
+            launchdLabel: label,
+            resolve: installedAppOwner(for:)
+        ) {
+            return appOwner
         }
+        return BackgroundOwnerPolicy.launchdServiceOwner(forLabel: label)
     }
 
-    private func buildMonitoredAppCandidates(from guiApps: [NSRunningApplication]) -> [MonitoredAppCandidate] {
+    func installedAppOwner(for bundleIdentifier: String) -> BackgroundOwnerPolicy.Owner? {
+        if let cached = installedOwnerCache[bundleIdentifier] {
+            return cached
+        }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            installedOwnerCache[bundleIdentifier] = .some(nil)
+            return nil
+        }
+        let name = FileManager.default.displayName(atPath: url.path)
+        let owner = BackgroundOwnerPolicy.Owner(
+            key: bundleIdentifier,
+            name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name
+        )
+        installedOwnerCache[bundleIdentifier] = owner
+        return owner
+    }
+
+    func buildMonitoredAppCandidates(from guiApps: [NSRunningApplication]) -> [MonitoredAppCandidate] {
         guiApps.compactMap { app in
             guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { return nil }
             let pid = app.processIdentifier
@@ -554,7 +572,7 @@ final class AppMemoryManager: ObservableObject {
         }
     }
 
-    private func preferredMonitoredCandidate(
+    func preferredMonitoredCandidate(
         _ lhs: MonitoredAppCandidate,
         _ rhs: MonitoredAppCandidate
     ) -> MonitoredAppCandidate {
@@ -566,7 +584,7 @@ final class AppMemoryManager: ObservableObject {
         return lhsScore > rhsScore ? lhs : rhs
     }
 
-    private func monitoredCandidateScore(_ candidate: MonitoredAppCandidate) -> Int {
+    func monitoredCandidateScore(_ candidate: MonitoredAppCandidate) -> Int {
         var score = 0
         switch candidate.activationPolicy {
         case .regular:
@@ -588,7 +606,7 @@ final class AppMemoryManager: ObservableObject {
         return score
     }
 
-    private func isLikelyHelperCandidateName(_ name: String) -> Bool {
+    func isLikelyHelperCandidateName(_ name: String) -> Bool {
         let lowerName = name.lowercased()
         let helperKeywords = ["helper", "renderer", "gpu", "plugin", "utility", "extension"]
         return helperKeywords.contains { lowerName.contains($0) }

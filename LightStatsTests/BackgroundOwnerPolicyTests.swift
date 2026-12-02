@@ -110,4 +110,94 @@ final class BackgroundOwnerPolicyTests: XCTestCase {
         }
         XCTAssertEqual(owner?.name, "Charge Limiter")
     }
+
+    func testLaunchdServiceOwnerDerivesReadableNameForNonBundledJobs() {
+        XCTAssertEqual(
+            BackgroundOwnerPolicy.launchdServiceOwner(forLabel: "com.tmex.tmex"),
+            BackgroundOwnerPolicy.Owner(key: "launchd:com.tmex.tmex", name: "tmex")
+        )
+        XCTAssertEqual(
+            BackgroundOwnerPolicy.launchdServiceOwner(forLabel: "com.example.sync.daemon"),
+            BackgroundOwnerPolicy.Owner(key: "launchd:com.example.sync", name: "sync")
+        )
+        XCTAssertNil(BackgroundOwnerPolicy.launchdServiceOwner(forLabel: nil))
+        XCTAssertNil(BackgroundOwnerPolicy.launchdServiceOwner(forLabel: "com.example.mac"))
+    }
+
+    func testResolveOwnersInheritsFromResponsibleAndParentBackgroundProcesses() {
+        let bun = TopProcessInfo(
+            pid: 100, parentPid: 1, command: "/Users/actor/.bun/bin/bun", memoryBytes: 60,
+            identity: ProcessIdentity(pid: 100, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/Users/actor/.bun/bin/bun", bundlePath: nil, bundleId: nil),
+            responsiblePid: 100
+        )
+        let tmuxByResp = TopProcessInfo(
+            pid: 101, parentPid: 1, command: "/opt/homebrew/bin/tmux", memoryBytes: 2,
+            identity: ProcessIdentity(pid: 101, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/bin/tmux", bundlePath: nil, bundleId: nil),
+            responsiblePid: 100
+        )
+        let grandchildByParent = TopProcessInfo(
+            pid: 102, parentPid: 101, command: "/opt/homebrew/bin/worker", memoryBytes: 1,
+            identity: ProcessIdentity(pid: 102, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/bin/worker", bundlePath: nil, bundleId: nil),
+            responsiblePid: -1
+        )
+        let orphan = process(pid: 200, command: "/opt/homebrew/bin/standalone")
+
+        let tmexOwner = BackgroundOwnerPolicy.Owner(key: "launchd:com.tmex.tmex", name: "tmex")
+        let resolved = BackgroundOwnerPolicy.resolveOwners(
+            for: [bun, tmuxByResp, grandchildByParent, orphan],
+            parentByPid: [100: 1, 101: 100, 102: 101, 200: 1]
+        ) { proc in
+            proc.pid == 100 ? tmexOwner : nil
+        }
+
+        XCTAssertEqual(resolved[100], tmexOwner)
+        XCTAssertEqual(resolved[101], tmexOwner)
+        XCTAssertEqual(resolved[102], tmexOwner)
+        XCTAssertNil(resolved[200])
+    }
+
+    func testResolveOwnersLinksDetachedTmuxServerBySharedSessionName() {
+        let bun = TopProcessInfo(
+            pid: 100, parentPid: 1, command: "/Users/actor/.bun/bin/bun", memoryBytes: 60,
+            identity: ProcessIdentity(pid: 100, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/Users/actor/.bun/bin/bun", bundlePath: nil, bundleId: nil),
+            responsiblePid: 100,
+            arguments: ["/Users/actor/Library/Application Support/tmex/runtime/server.js"]
+        )
+        let tmuxClient = TopProcessInfo(
+            pid: 101, parentPid: 100, command: "/opt/homebrew/bin/tmux", memoryBytes: 2,
+            identity: ProcessIdentity(pid: 101, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/bin/tmux", bundlePath: nil, bundleId: nil),
+            responsiblePid: 100,
+            arguments: ["-C", "attach-session", "-t", "tmex"]
+        )
+        let detachedServer = TopProcessInfo(
+            pid: 102, parentPid: 1, command: "/opt/homebrew/bin/tmux", memoryBytes: 4,
+            identity: ProcessIdentity(pid: 102, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/bin/tmux", bundlePath: nil, bundleId: nil),
+            responsiblePid: 102,
+            arguments: ["new-session", "-d", "-s", "tmex"]
+        )
+        let unrelatedServer = TopProcessInfo(
+            pid: 103, parentPid: 1, command: "/opt/homebrew/bin/tmux", memoryBytes: 4,
+            identity: ProcessIdentity(pid: 103, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/bin/tmux", bundlePath: nil, bundleId: nil),
+            responsiblePid: 103,
+            arguments: ["new-session", "-d", "-s", "work"]
+        )
+
+        let tmexOwner = BackgroundOwnerPolicy.Owner(key: "launchd:com.tmex.tmex", name: "tmex")
+        let resolved = BackgroundOwnerPolicy.resolveOwners(
+            for: [bun, tmuxClient, detachedServer, unrelatedServer],
+            parentByPid: [100: 1, 101: 100, 102: 1, 103: 1]
+        ) { proc in
+            proc.pid == 100 ? tmexOwner : nil
+        }
+
+        XCTAssertEqual(resolved[102], tmexOwner, "共享同一 tmux session 的守护服务端应归入同一属主")
+        XCTAssertNil(resolved[103], "不同 session 的独立 tmux 仍保持无归属")
+    }
 }
