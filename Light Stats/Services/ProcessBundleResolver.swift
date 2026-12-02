@@ -1,10 +1,16 @@
 import Foundation
 
 nonisolated enum ProcessBundleResolver {
-    /// Embedded renderers and app extensions count toward their outer application.
+    /// Outer `.app` bundle (embedded renderers/extensions count toward their host app),
+    /// or `.systemextension` bundle when the executable lives outside any `.app`.
     static func rootBundlePath(in path: String) -> String? {
-        guard let range = path.range(of: ".app/") else { return nil }
-        return String(path[..<range.upperBound].dropLast())
+        if let range = path.range(of: ".app/") {
+            return String(path[..<range.upperBound].dropLast())
+        }
+        if let range = path.range(of: ".systemextension/") {
+            return String(path[..<range.upperBound].dropLast())
+        }
+        return nil
     }
 
     static func resolve(_ path: String) -> ProcessBundleInfo {

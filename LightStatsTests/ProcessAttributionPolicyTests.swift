@@ -66,10 +66,19 @@ final class ProcessAttributionPolicyTests: XCTestCase {
     func testNestedAppAndExtensionPathsKeepOuterApplication() {
         for path in [
             "/Applications/WeChat.app/Contents/MacOS/WeChatAppEx.app/Contents/MacOS/WeChatAppEx",
-            "/Applications/WeChat.app/Contents/PlugIns/Widget.appex/Contents/MacOS/Widget"
+            "/Applications/WeChat.app/Contents/PlugIns/Widget.appex/Contents/MacOS/Widget",
+            "/Applications/Tailscale.app/Contents/Library/SystemExtensions/io.tailscale.ipn.macsys.network-extension.systemextension/Contents/MacOS/ext"
         ] {
-            XCTAssertEqual(ProcessBundleResolver.rootBundlePath(in: path), "/Applications/WeChat.app")
+            XCTAssertEqual(ProcessBundleResolver.rootBundlePath(in: path), path.hasPrefix("/Applications/WeChat") ? "/Applications/WeChat.app" : "/Applications/Tailscale.app")
         }
         XCTAssertNil(ProcessBundleResolver.rootBundlePath(in: "/usr/bin/node"))
+    }
+
+    func testStandaloneSystemExtensionResolvesItsBundlePath() {
+        let path = "/Library/SystemExtensions/9CE24822/io.tailscale.ipn.macsys.network-extension.systemextension/Contents/MacOS/io.tailscale.ipn.macsys.network-extension"
+        XCTAssertEqual(
+            ProcessBundleResolver.rootBundlePath(in: path),
+            "/Library/SystemExtensions/9CE24822/io.tailscale.ipn.macsys.network-extension.systemextension"
+        )
     }
 }
