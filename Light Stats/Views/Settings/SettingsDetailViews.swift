@@ -108,6 +108,7 @@ struct GeneralDetail: View {
                     ActivationSection()
                 }
             }
+            LabsSettingsSection(settings: settings)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }

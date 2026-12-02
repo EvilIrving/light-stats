@@ -572,3 +572,21 @@
 "window.preview.minimized" = "最小化";
 "window.preview.count" = "%ld 個のウインドウ";
 "window.preview.more" = "ほか";
+
+/* Labs & Feature Flags */
+"settings.labs.section" = "ラボ";
+"settings.labs.reset" = "デフォルトに戻す";
+"settings.labs.resetHint" = "すべての実験的スイッチを既定値に戻します。";
+"settings.labs.stage.debug" = "デバッグ";
+"settings.labs.stage.beta" = "ベータ";
+"settings.labs.stage.stable" = "安定版";
+"settings.labs.flag.windowThumbnails" = "ウインドウサムネイル";
+"settings.labs.flag.windowThumbnails.hint" = "ウインドウ管理でローカルのサムネイル取得を有効化します。";
+"settings.labs.flag.commandTabSwitcher" = "Command-Tab スイッチャー";
+"settings.labs.flag.commandTabSwitcher.hint" = "カスタム Command-Tab アプリ・ウインドウ切替パネルを有効化します。";
+"settings.labs.flag.dockHoverPreview" = "Dock ホバープレビュー";
+"settings.labs.flag.dockHoverPreview.hint" = "実験的機能：Dock アイコンにカーソルを合わせた時にウインドウをプレビューします。";
+"settings.labs.flag.coloredStatusBarNetwork" = "メニューバーのカラー通信速度";
+"settings.labs.flag.coloredStatusBarNetwork.hint" = "メニューバーの送受信速度を青と緑のアクセントで描画します。";
+"settings.labs.flag.permissionGuideDemo" = "権限ガイドのリプレイ";
+"settings.labs.flag.permissionGuideDemo.hint" = "デバッグビルド以外でも権限ガイドのリプレイ起動引数を許可します。";

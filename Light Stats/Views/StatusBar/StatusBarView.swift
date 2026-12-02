@@ -74,11 +74,11 @@ final class StatusBarView: NSView {
     private var separatorWidth: CGFloat = Layout.defaultSeparatorWidth
     private var drawsSeparator = false
 
-    /// Status-bar traffic colours (blue↑ / green↓) are intentionally off.
-    /// `.traffic` leaves template tinting and fights the rest of the item; the
-    /// coloured draw path below is kept dormant. Panel network colour is fine.
-    /// Flip this to `.traffic` to re-enable without rediscovering the non-template route.
-    private static let networkColorStyle: StatusBarNetworkColorStyle = .system
+    /// Status-bar traffic colours (blue↑ / green↓) default to off (`.system`).
+    /// Controlled via `FeatureFlag.coloredStatusBarNetwork` in Labs without recompiling.
+    private var networkColorStyle: StatusBarNetworkColorStyle {
+        FeatureFlagStore.isEnabledSnapshot(.coloredStatusBarNetwork) ? .traffic : .system
+    }
 
     // MARK: - Render target
 
@@ -125,6 +125,7 @@ final class StatusBarView: NSView {
         let items: [DisplayItem]
         let drawsSeparator: Bool
         let separatorWidth: CGFloat
+        let usesColoredNetwork: Bool
     }
 
     private var lastRenderedSignature: RenderSignature?
@@ -137,7 +138,8 @@ final class StatusBarView: NSView {
         let signature = RenderSignature(
             items: displayItems,
             drawsSeparator: drawsSeparator,
-            separatorWidth: separatorWidth
+            separatorWidth: separatorWidth,
+            usesColoredNetwork: usesColoredNetwork
         )
         if signature != lastRenderedSignature {
             lastRenderedSignature = signature
@@ -335,7 +337,7 @@ final class StatusBarView: NSView {
     }
 
     private var usesColoredNetwork: Bool {
-        Self.networkColorStyle == .traffic
+        networkColorStyle == .traffic
     }
 
     /// Renders the current items into a template image and hands it to the button. AppKit

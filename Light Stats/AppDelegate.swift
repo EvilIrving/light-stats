@@ -748,5 +748,15 @@ private extension AppDelegate {
             .receive(on: DispatchQueue.main)
             .sink { _ in FinderMenuHostService.shared.publishLabels() }
             .store(in: &cancellables)
+
+        FeatureFlagStore.shared.$overrides
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.syncWindowControlServices()
+                self.updateStatusBarText(snapshot: self.monitor.currentStatusBarSnapshot)
+            }
+            .store(in: &cancellables)
     }
 }

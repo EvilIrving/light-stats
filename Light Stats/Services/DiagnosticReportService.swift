@@ -273,6 +273,7 @@ actor DiagnosticReportService {
             "screenRecordingGranted": ScreenRecordingPermission.isGranted,
             "displayCount": Int(displayCount),
             "features": RuntimeFeatureRegistry.runningStatusSnapshot(),
+            "featureFlagOverrides": FeatureFlagStore.nonDefaultOverridesSnapshot(),
             "eventTapDisables": EventTapDiagnostics.snapshot(),
             "axCommandQueue": [
                 "commandCount": axMetrics.commandCount,

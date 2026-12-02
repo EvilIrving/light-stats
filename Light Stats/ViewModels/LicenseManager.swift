@@ -20,8 +20,12 @@ final class LicenseManager: ObservableObject {
         isGrandfathered || payload?.features.isEmpty == false
     }
 
+    func isUnlocked(_ feature: LicensePayload.Feature) -> Bool {
+        isGrandfathered || payload?.features.contains(feature) == true
+    }
+
     var isFindMouseUnlocked: Bool {
-        isGrandfathered || payload?.features.contains(.findMouse) == true
+        isUnlocked(.findMouse)
     }
 
     private let settings: SettingsManager

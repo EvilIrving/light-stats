@@ -572,3 +572,21 @@
 "window.preview.minimized" = "已最小化";
 "window.preview.count" = "%ld 个窗口";
 "window.preview.more" = "更多";
+
+/* Labs & Feature Flags */
+"settings.labs.section" = "实验室";
+"settings.labs.reset" = "恢复默认";
+"settings.labs.resetHint" = "将所有实验性开关恢复为默认状态。";
+"settings.labs.stage.debug" = "调试";
+"settings.labs.stage.beta" = "测试";
+"settings.labs.stage.stable" = "稳定";
+"settings.labs.flag.windowThumbnails" = "窗口缩略图";
+"settings.labs.flag.windowThumbnails.hint" = "在窗口管理中开放本地窗口缩略图捕捉。";
+"settings.labs.flag.commandTabSwitcher" = "Command-Tab 切换器";
+"settings.labs.flag.commandTabSwitcher.hint" = "开放自定义 Command-Tab 应用与窗口切换面板。";
+"settings.labs.flag.dockHoverPreview" = "程序坞悬停预览";
+"settings.labs.flag.dockHoverPreview.hint" = "实验性功能：鼠标悬停程序坞图标时显示窗口预览。";
+"settings.labs.flag.coloredStatusBarNetwork" = "菜单栏彩色网速";
+"settings.labs.flag.coloredStatusBarNetwork.hint" = "在菜单栏使用蓝绿色高亮渲染上传与下载网速。";
+"settings.labs.flag.permissionGuideDemo" = "权限指引回放";
+"settings.labs.flag.permissionGuideDemo.hint" = "允许在非调试版本中使用权限指引启动回放参数。";

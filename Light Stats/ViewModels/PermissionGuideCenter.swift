@@ -71,6 +71,9 @@ final class PermissionGuideCenter {
     /// `anchor` is a closure rather than a rectangle because the menu-bar item has no window at the
     /// top of launch, and the flight is supposed to start where the user's click would have been.
     func presentReplayIfRequested(anchor: @escaping @MainActor () -> CGRect?) {
+        #if !DEBUG
+        guard FeatureFlagStore.shared.isEnabled(.permissionGuideDemo) else { return }
+        #endif
         guard let pane = Self.replayPane else { return }
         Task { [weak self] in
             // The status item is placed in the menu bar a beat after launch.
