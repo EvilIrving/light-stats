@@ -150,7 +150,8 @@ Light Stats/
 │   ├── UpdateWindowGeometry.swift   # The update window's height, pinned after hosting replaces it
 │   ├── LicenseCodec.swift           # Base32 + activation-code wire format (mirrored by script/license-tool)
 │   ├── LicenseValidator.swift       # Offline Ed25519 signature validation (embedded public key)
-│   ├── KeyboardLockService.swift    # CGEventTap key suppression (cleaning mode)
+│   ├── KeyboardLockEventPolicy.swift # Pure pass-through vs swallow event mask for cleaning mode
+│   ├── KeyboardLockService.swift    # Dedicated-thread HID + session CGEventTap (cleaning mode)
 │   ├── ScrollDirectionService.swift # CGEventTap scroll-direction reversal (opt-in)
 │   ├── FindMouseService.swift       # Shared modifier tap: double=find mouse, triple=presentation pointer
 │   ├── DefaultInputSourceService.swift # Force one input source after each app activation (opt-in)
@@ -914,9 +915,9 @@ Locks the keyboard for 60 seconds so the user can wipe the keyboard without spur
 
 ```
 CleaningModeViewModel (@MainActor, ObservableObject)
- ├── KeyboardLockService: CGEventTap swallows all key-down events
- ├── Timer: 60s → auto-exit (decoupled from tap health)
- └── CleaningModeOverlayController: per-screen full-screen translucent NSWindow
+ ├── KeyboardLockService: dedicated-thread HID + session CGEventTap swallows keys/gestures/NX_SYSDEFINED
+ ├── Timer: 60s → auto-exit (decoupled from tap health, 1s watchdog re-enables tap)
+ └── CleaningModeOverlayController: key-capable full-screen NSWindow + local monitor + presentationOptions
       └── CleaningModeOverlayView: icon + countdown + "End" button (mouse-only exit)
 ```
 

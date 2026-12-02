@@ -17,7 +17,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     var windowControlsStatusItem: NSStatusItem?
     var panel: NSPanel?
     private var aboutWindow: NSWindow?
-    private var cancellables = Set<AnyCancellable>()
+    var cancellables = Set<AnyCancellable>()
+    var inputSuppressionReasons: Set<String> = []
     private var statusBarView: StatusBarView?
     // 面板因失去 key 焦点自动关闭的时刻，用于在点击图标关闭时避免立即重开
     private var panelAutoClosedAt: Date?
@@ -114,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         startMonitoring()
         // 触发清洁模式遮罩控制器的惰性初始化，使其开始监听 isActive。
         _ = CleaningModeOverlayController.shared
+        observeCleaningMode()
 
         observePreferenceChanges()
 
@@ -555,6 +557,7 @@ extension AppDelegate {
     }
 
     @objc private func handleAppDidBecomeActive() {
+        guard !CleaningModeViewModel.shared.isActive else { return }
         refreshWindowThumbnailAuthorization()
         featureRegistry.handleAppDidBecomeActive()
     }
@@ -667,6 +670,8 @@ extension AppDelegate {
     }
 
     func stopRuntimeServices() {
+        CleaningModeViewModel.shared.requestEarlyStop()
+        CleaningModeOverlayController.shared.dismissImmediately()
         statusBarView?.stopFanAnimation()
         monitor.flushPendingTrendBucket()
         monitor.stopMonitoring()

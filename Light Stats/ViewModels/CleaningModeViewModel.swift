@@ -77,11 +77,14 @@ final class CleaningModeViewModel: ObservableObject {
         countdownTimer = timer
     }
 
-    private func tick() {
+    func tick() {
+        guard isActive else { return }
         remainingSeconds -= 1
         if remainingSeconds <= 0 {
             stop()
+            return
         }
+        service.ensureActive()
     }
 
     // MARK: - 权限提示

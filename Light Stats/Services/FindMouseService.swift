@@ -93,14 +93,20 @@ protocol FindMouseControlling: AnyObject {
     var isRunning: Bool { get }
     func start() -> Bool
     func stop()
+    func setSuspended(_ suspended: Bool)
     func updateTriggerKey(_ key: FindMouseTriggerKey)
     func updateCursorStyle(_ style: PresentationCursorStyle)
+}
+
+extension FindMouseControlling {
+    func setSuspended(_ suspended: Bool) {}
 }
 
 final class FindMouseService: FindMouseControlling {
     private let logger = AppLogger(category: "FindMouse")
     private let stateLock = NSLock()
     private var running = false
+    private var suspended = false
     private var triggerKey: FindMouseTriggerKey = .leftControl
     private var detector = FindMouseTriggerDetector()
     private var spotlightActive = false
@@ -190,6 +196,22 @@ final class FindMouseService: FindMouseControlling {
 
     /// Hot-update the trigger key. The tap mask is unchanged, so the tap
     /// does not need to restart.
+    func setSuspended(_ suspended: Bool) {
+        stateLock.lock()
+        let changed = self.suspended != suspended
+        self.suspended = suspended
+        if suspended {
+            detector.reset()
+        }
+        stateLock.unlock()
+
+        if changed, suspended {
+            cancelPendingDoubleTap()
+            dismissSpotlightIfActive()
+            presentationPointer.stop()
+        }
+    }
+
     func updateTriggerKey(_ key: FindMouseTriggerKey) {
         stateLock.lock()
         triggerKey = key
@@ -313,6 +335,11 @@ final class FindMouseService: FindMouseControlling {
             }
             return
         }
+
+        stateLock.lock()
+        let isSuspended = suspended
+        stateLock.unlock()
+        guard !isSuspended else { return }
 
         switch type {
         case .flagsChanged:

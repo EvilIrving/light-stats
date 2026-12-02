@@ -16,6 +16,11 @@ protocol WindowSnapHotKeyControlling: AnyObject {
     @discardableResult
     func start(shortcuts: [SnapShortcut]) -> Bool
     func stop()
+    func setSuspended(_ suspended: Bool)
+}
+
+extension WindowSnapHotKeyControlling {
+    func setSuspended(_ suspended: Bool) {}
 }
 
 /// Registers the user's snap shortcuts with Carbon.
@@ -37,6 +42,7 @@ final class WindowSnapHotKeyService: WindowSnapHotKeyControlling {
     private var nextIdentifier: UInt32 = 1
     /// The exact set that is currently registered, so a redundant restart can be skipped.
     private var registeredShortcuts: [SnapShortcut] = []
+    private var suspended = false
 
     var isRunning: Bool { !registrations.isEmpty }
 
@@ -86,6 +92,10 @@ final class WindowSnapHotKeyService: WindowSnapHotKeyControlling {
         registeredShortcuts = []
         removeHandler()
         logger.info("Window snap hotkeys stopped")
+    }
+
+    func setSuspended(_ suspended: Bool) {
+        self.suspended = suspended
     }
 
     private func installHandler() -> Bool {
@@ -148,6 +158,7 @@ final class WindowSnapHotKeyService: WindowSnapHotKeyControlling {
     }
 
     private func handle(event: EventRef) {
+        guard !suspended else { return }
         var hotKeyID = EventHotKeyID()
         let status = GetEventParameter(
             event,

@@ -39,6 +39,10 @@ final class FindMouseCoordinator {
         service.stop()
     }
 
+    func setSuspended(_ suspended: Bool) {
+        service.setSuspended(suspended)
+    }
+
     private func observe() {
         settings.$findMouseEnabled
             .combineLatest(license.$payload)

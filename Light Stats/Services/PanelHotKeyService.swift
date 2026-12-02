@@ -14,6 +14,11 @@ protocol PanelHotKeyControlling: AnyObject {
     var onPressed: (() -> Void)? { get set }
     func start(hotKey: PanelHotKey) -> Bool
     func stop()
+    func setSuspended(_ suspended: Bool)
+}
+
+extension PanelHotKeyControlling {
+    func setSuspended(_ suspended: Bool) {}
 }
 
 final class PanelHotKeyService: PanelHotKeyControlling {
@@ -21,6 +26,7 @@ final class PanelHotKeyService: PanelHotKeyControlling {
     private var hotKeyRef: EventHotKeyRef?
     private var eventHandler: EventHandlerRef?
     private var registeredHotKey: PanelHotKey?
+    private var suspended = false
 
     var isRunning: Bool { hotKeyRef != nil }
     var onPressed: (() -> Void)?
@@ -65,6 +71,10 @@ final class PanelHotKeyService: PanelHotKeyControlling {
         logger.info("Panel hotkey stopped")
     }
 
+    func setSuspended(_ suspended: Bool) {
+        self.suspended = suspended
+    }
+
     private func installHandler() -> Bool {
         guard eventHandler == nil else { return true }
 
@@ -101,6 +111,7 @@ final class PanelHotKeyService: PanelHotKeyControlling {
     }
 
     private func handle(event: EventRef) {
+        guard !suspended else { return }
         var hotKeyID = EventHotKeyID()
         let status = GetEventParameter(
             event,

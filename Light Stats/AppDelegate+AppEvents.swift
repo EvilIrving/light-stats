@@ -11,6 +11,7 @@
 //
 
 import AppKit
+import Combine
 // `ToastCenter` takes a SwiftUI `Color`, so this file needs SwiftUI for the same reason
 // `AppDelegate.swift` does — the app root is the one place allowed to reach into the View layer to
 // put something on screen.
@@ -40,20 +41,45 @@ extension AppDelegate {
         ToastCenter.shared.show(message: message, systemImage: "exclamationmark.triangle.fill", tint: .orange, duration: 3)
     }
 
+    /// 清洁模式运行期间关闭浮层并暂停应用自身的快捷键与输入监听，避免擦拭按键误触发自身功能。
+    func observeCleaningMode() {
+        CleaningModeViewModel.shared.$isActive
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] isActive in
+                guard let self else { return }
+                if isActive {
+                    self.closePanel()
+                }
+                self.setInputSuppression(isActive, reason: "cleaningMode")
+            }
+            .store(in: &cancellables)
+    }
+
     /// Our own open/save sheets take the keyboard, and a Dock preview or a stolen ⌘Tab on top of one
     /// would be actively wrong.
     @objc func handleFinderMenuFilePanelWillPresent() {
-        setInputSuppression(true)
+        setInputSuppression(true, reason: "finderFilePanel")
     }
 
     @objc func handleFinderMenuFilePanelDidDismiss() {
-        setInputSuppression(false)
+        setInputSuppression(false, reason: "finderFilePanel")
     }
 
-    private func setInputSuppression(_ suppressed: Bool) {
-        scrollService.setSuspended(suppressed)
-        titlebarGestureService.setSuspended(suppressed)
-        setWindowSnapPipelineSuspended(suppressed)
-        setWindowPreviewPipelineSuspended(suppressed)
+    private func setInputSuppression(_ suppressed: Bool, reason: String) {
+        if suppressed {
+            inputSuppressionReasons.insert(reason)
+        } else {
+            inputSuppressionReasons.remove(reason)
+        }
+        let active = !inputSuppressionReasons.isEmpty
+        scrollService.setSuspended(active)
+        titlebarGestureService.setSuspended(active)
+        setWindowSnapPipelineSuspended(active)
+        setWindowPreviewPipelineSuspended(active)
+        windowSnapHotKeyService.setSuspended(active)
+        panelHotKeyService.setSuspended(active)
+        findMouseCoordinator.setSuspended(active)
     }
 }
