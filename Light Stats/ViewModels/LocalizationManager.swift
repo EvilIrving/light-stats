@@ -87,14 +87,17 @@ final class LocalizationManager: ObservableObject {
 
     // MARK: - Public Methods
 
-    /// Set the app language
+    /// Set the app language and persist to UserDefaults.
     func setLanguage(_ language: AppLanguage) {
+        applyLanguage(language)
+        UserDefaults.standard.set(language.rawValue, forKey: userDefaultsKey)
+    }
+
+    /// Synchronizes in-memory locale and bundle cache when SettingsManager already persisted the key.
+    func applyLanguage(_ language: AppLanguage) {
         currentLanguage = language
         currentLocale = LocalizationManager.resolveLocale(for: language)
         Self.bundleCache.setLanguage(language)
-
-        // Persist the setting
-        UserDefaults.standard.set(language.rawValue, forKey: userDefaultsKey)
     }
 
     /// Get localized string for a key. Thread-safe: reads from cached bundle.

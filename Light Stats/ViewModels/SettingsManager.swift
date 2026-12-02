@@ -5,31 +5,8 @@
 //  Created on 2024/12/24.
 //
 
-import AppKit
 import Combine
 import Foundation
-import UniformTypeIdentifiers
-
-/// 标 `nonisolated`：纯常量，供采集 actor / 服务直接读取（如电池缓存 TTL）。
-nonisolated enum AppConfig {
-    static let topCPUProcessCount: Int = 5
-    static let topMemoryProcessCount: Int = 300
-    /// 进程榜仅在弹窗内展示；CPU 使用系统 ps，内存使用原生 footprint 采样。
-    /// 单独节流，避免跟随主采样周期高频遍历全进程表。
-    static let topProcessRefreshInterval: TimeInterval = 5.0
-    static let appMemoryRefreshInterval: TimeInterval = 5.0
-    /// 出口节点探测缓存有效期：TTL 内不重复发外部请求。
-    static let exitNodeCacheTTL: TimeInterval = 60
-    /// 电池慢变量（循环/健康/功耗/温度）缓存有效期：TTL 内不重复读 IORegistry。
-    static let batteryHealthCacheTTL: TimeInterval = 30
-    /// 系统报告的健康度（system_profiler）缓存有效期：它以天计变化，别跟着 30s 的采样周期反复起进程。
-    static let batterySystemHealthCacheTTL: TimeInterval = 3_600
-    /// AI 用量刷新间隔固定为 2 分钟，降低令牌长时间闲置后失效的概率。
-    static let aiUsageRefreshInterval: TimeInterval = 120
-    /// 正式收费前保持开启：每个启动过本版本的用户都会永久获赠 Pro。
-    /// 首个正式收费版本改为 false；已写入的赠送资格仍永久有效。
-    static let proGiftEnabled = true
-}
 
 /// User settings for the menu stats app
 @MainActor
@@ -260,6 +237,7 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         enabledAIProviders = next
         let key = Self.aiMonitorEnabledKey(for: id)
         defaults.set(enabled, forKey: key)
+        syncPopoverSliceIfInitialized()
         DiagnosticLogService.record(category: "settings", action: "changed", fields: ["key": key, "value": String(enabled)])
     }
     /// 自动续期 5h 窗口（warmup）。默认关闭（opt-in），仅在对应 provider 监控开启时才有意义。
@@ -274,8 +252,8 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     @Published var appLanguage: AppLanguage {
         didSet {
             save(appLanguage.rawValue, for: .appLanguage)
-            Task { @MainActor in
-                LocalizationManager.shared.setLanguage(appLanguage)
+            if defaults === UserDefaults.standard {
+                LocalizationManager.shared.applyLanguage(appLanguage)
             }
         }
     }
@@ -355,7 +333,9 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     @Published var finderMenuEnabled: Bool {
         didSet {
             save(finderMenuEnabled, for: .finderMenuEnabled)
-            FinderMenuShared.setEnabled(finderMenuEnabled)
+            if defaults === UserDefaults.standard {
+                FinderMenuShared.setEnabled(finderMenuEnabled)
+            }
         }
     }
     /// 保持唤醒：默认关闭（opt-in）。开 → 阻止空闲息屏；插电且无外接屏时挂虚拟屏以支持合盖。
@@ -390,6 +370,47 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     /// 用户「忽略此版本」记录的 tag，自动检查时跳过该版本（手动检查仍会提示）。
     @Published var lastIgnoredVersion: String {
         didSet { save(lastIgnoredVersion, for: .lastIgnoredVersion) }
+    }
+
+    lazy var popoverSlice = PopoverSettingsSlice(
+        appTheme: appTheme,
+        themeAppearance: themeAppearance(for: appTheme),
+        keepAwakeEnabled: keepAwakeEnabled,
+        useColorIndicator: useColorIndicator,
+        displayBrightnessControlEnabled: displayBrightnessControlEnabled,
+        temperatureUnit: temperatureUnit,
+        enabledAIProviders: enabledAIProviders,
+        exitNodeDetectionEnabled: exitNodeDetectionEnabled
+    )
+
+    private var hasInitializedPopoverSlice = false
+
+    func toggleKeepAwake() {
+        keepAwakeEnabled.toggle()
+    }
+
+    private func syncPopoverSliceIfInitialized() {
+        guard hasInitializedPopoverSlice else { return }
+        let nextAppearance = themeAppearance(for: appTheme)
+        if popoverSlice.appTheme != appTheme { popoverSlice.appTheme = appTheme }
+        if popoverSlice.themeAppearance != nextAppearance { popoverSlice.themeAppearance = nextAppearance }
+        if popoverSlice.keepAwakeEnabled != keepAwakeEnabled { popoverSlice.keepAwakeEnabled = keepAwakeEnabled }
+        if popoverSlice.useColorIndicator != useColorIndicator { popoverSlice.useColorIndicator = useColorIndicator }
+        if popoverSlice.displayBrightnessControlEnabled != displayBrightnessControlEnabled {
+            popoverSlice.displayBrightnessControlEnabled = displayBrightnessControlEnabled
+        }
+        if popoverSlice.temperatureUnit != temperatureUnit { popoverSlice.temperatureUnit = temperatureUnit }
+        if popoverSlice.enabledAIProviders != enabledAIProviders {
+            popoverSlice.enabledAIProviders = enabledAIProviders
+        }
+        if popoverSlice.exitNodeDetectionEnabled != exitNodeDetectionEnabled {
+            popoverSlice.exitNodeDetectionEnabled = exitNodeDetectionEnabled
+        }
+    }
+
+    func popoverSettingsSlice() -> PopoverSettingsSlice {
+        hasInitializedPopoverSlice = true
+        return popoverSlice
     }
 
     // MARK: - Singleton
@@ -630,9 +651,11 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         activationCode = defaults.string(forKey: Key.activationCode.rawValue)
         lastIgnoredVersion = defaults.string(forKey: Key.lastIgnoredVersion.rawValue) ?? ""
 
-        // 所有存储属性初始化完成后，把 Finder 菜单开关初值镜像进 App Group 容器，
-        // 确保沙盒扩展冷启动即读到正确状态。
-        FinderMenuShared.setEnabled(finderMenuEnabled)
+        // Only mirror to the shared App Group container for the real UserDefaults store so
+        // isolated unit-test instances never mutate the host machine's Finder extension state.
+        if defaults === UserDefaults.standard {
+            FinderMenuShared.setEnabled(finderMenuEnabled)
+        }
     }
 
     // MARK: - Validation
@@ -649,45 +672,7 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         }
     }
 
-    func exportDiagnosticReport() {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = DiagnosticReportService.suggestedFilename()
-        panel.allowedContentTypes = [.zip]
-        panel.canCreateDirectories = true
-        panel.isExtensionHidden = false
-        panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return }
-            let settings = self.diagnosticSettingsSnapshot()
-            Task { @MainActor in
-                do {
-                    let reportURL = try await DiagnosticReportService.shared.createReport(
-                        at: url,
-                        settings: settings
-                    )
-                    NSWorkspace.shared.activateFileViewerSelecting([reportURL])
-                } catch {
-                    let nsError = error as NSError
-                    DiagnosticLogService.record(
-                        level: .error,
-                        category: "diagnostics",
-                        action: "exportFailed",
-                        fields: [
-                            "errorDomain": nsError.domain,
-                            "errorCode": String(nsError.code)
-                        ]
-                    )
-                    let alert = NSAlert()
-                    alert.messageText = "settings.diagnosticReport.failed".localized
-                    alert.informativeText = error.localizedDescription
-                    alert.alertStyle = .warning
-                    alert.addButton(withTitle: "settings.ok".localized)
-                    alert.runModal()
-                }
-            }
-        }
-    }
-
-    private func diagnosticSettingsSnapshot() -> [String: String] {
+    func diagnosticSettingsSnapshot() -> [String: String] {
         [
             "theme": appTheme.rawValue,
             "refreshRate": refreshRate.rawValue,
@@ -744,11 +729,30 @@ private extension SettingsManager {
             action: "changed",
             fields: ["key": key.rawValue, "value": loggedValue]
         )
-        // 延迟执行以避免在视图更新过程中修改状态
-        Task { @MainActor in
-            ensureAtLeastOneItem()
+        if Self.popoverRelevantKeys.contains(key) {
+            syncPopoverSliceIfInitialized()
+        }
+        if Self.statusBarItemKeys.contains(key) {
+            // 延迟执行以避免在视图更新过程中修改状态
+            Task { @MainActor in
+                ensureAtLeastOneItem()
+            }
         }
     }
+
+    private static let statusBarItemKeys: Set<Key> = [
+        .showLogo, .showCPU, .showGPU, .showMemory, .showDisk,
+        .showNetwork, .showFan, .showBattery, .showHealth
+    ]
+
+    private static let popoverRelevantKeys: Set<Key> = [
+        .appTheme, .filmLightFlow, .filmGrainEnabled,
+        .barLightFlow, .barGrainEnabled,
+        .noirLightFlow, .noirGrainEnabled,
+        .keepAwakeEnabled, .useColorIndicator,
+        .displayBrightnessControlEnabled, .temperatureUnit,
+        .exitNodeDetectionEnabled
+    ]
 
     /// What goes into the diagnostic journal for a preference change.
     ///

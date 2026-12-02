@@ -12,7 +12,7 @@ struct OverviewTabView: View {
     @EnvironmentObject var aiMonitor: AIUsageMonitor
     @EnvironmentObject private var displayControlManager: DisplayControlManager
     @Environment(\.theme) var theme
-    @ObservedObject var settings = SettingsManager.shared
+    var settings = SettingsManager.shared.popoverSettingsSlice()
 
     var body: some View {
         ScrollView(showsIndicators: false) {

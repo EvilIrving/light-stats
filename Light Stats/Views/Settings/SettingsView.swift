@@ -153,7 +153,9 @@ struct SettingsView: View {
             GeneralDetail(
                 settings: settings,
                 updateManager: updateManager,
-                exportDiagnosticReport: settings.exportDiagnosticReport
+                exportDiagnosticReport: {
+                    DiagnosticReportExporter.export(settings: settings.diagnosticSettingsSnapshot())
+                }
             )
         case .monitoring:
             MonitoringDetail(

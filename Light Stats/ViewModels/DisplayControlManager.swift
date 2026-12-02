@@ -289,11 +289,15 @@ final class DisplayControlManager: ObservableObject {
         }
     }
 
+    /// Notifies the coordinator when no hardware-adjustable display is available so the
+    /// preference store updates in one direction without DisplayControlManager touching SettingsManager.
+    var onHardwareUnavailable: (() -> Void)?
+
     private func publishAvailability() {
         let available = displays.contains(where: \.isHardwareAdjustable)
         hardwareBrightnessUnavailable = !available
-        guard !available, SettingsManager.shared.displayBrightnessControlEnabled else { return }
-        SettingsManager.shared.displayBrightnessControlEnabled = false
+        guard !available, isEnabled else { return }
+        onHardwareUnavailable?()
     }
 
     private func pruneTransientState() {

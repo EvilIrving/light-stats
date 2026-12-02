@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		09A14F6E4C9CD42C70C426F0 /* FinderMenuRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = E247A934694AD55E5EA30F34 /* FinderMenuRequest.swift */; };
+		111111111111111111111101 /* LightStatsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 111111111111111111111102 /* LightStatsCore */; };
 		1BB7F9FBCB2AFE635C3204C9 /* FinderMenuConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 744A8311E3367DA8CD33ABFE /* FinderMenuConfig.swift */; };
 		1E10EB9A36E3BFC4782D71CB /* FinderMenuIPCClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 58B32C3DF038750EE8EF105F /* FinderMenuIPCClient.swift */; };
 		2BC46C156421B32DC420DC95 /* FinderMenuPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43F6257CD44CC5832829D041 /* FinderMenuPresets.swift */; };
@@ -116,6 +117,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				111111111111111111111101 /* LightStatsCore in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -258,6 +260,9 @@
 				A4163D4B2EFBC3DB0013ED8C /* Light Stats */,
 			);
 			name = "Light Stats";
+			packageProductDependencies = (
+				111111111111111111111102 /* LightStatsCore */,
+			);
 			productName = "Light Stats";
 			productReference = A4163D492EFBC3DB0013ED8C /* Light Stats.app */;
 			productType = "com.apple.product-type.application";
@@ -306,6 +311,9 @@
 			);
 			mainGroup = A4163D402EFBC3DB0013ED8C;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				111111111111111111111103 /* XCLocalSwiftPackageReference "Packages/LightStatsCore" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A4163D4A2EFBC3DB0013ED8C /* Products */;
 			projectDirPath = "";
@@ -839,6 +847,21 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		111111111111111111111103 /* XCLocalSwiftPackageReference "Packages/LightStatsCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/LightStatsCore;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		111111111111111111111102 /* LightStatsCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 111111111111111111111103 /* XCLocalSwiftPackageReference "Packages/LightStatsCore" */;
+			productName = LightStatsCore;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A4163D412EFBC3DB0013ED8C /* Project object */;
 }

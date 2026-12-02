@@ -12,7 +12,7 @@ struct PopoverContentView: View {
     @State private var selectedTab: Int = 0
     @Namespace private var animation
     @ObservedObject private var localization = LocalizationManager.shared
-    @ObservedObject private var settings = SettingsManager.shared
+    private var settings = SettingsManager.shared.popoverSettingsSlice()
     @ObservedObject private var license = LicenseManager.shared
     @ObservedObject private var panelVisibility = SystemMonitor.shared.visibility
     @Environment(\.openSettings) private var openSettingsAction
@@ -104,7 +104,7 @@ struct PopoverContentView: View {
                         verticalOffset: -1,
                         isActive: settings.keepAwakeEnabled
                     ) {
-                        settings.keepAwakeEnabled.toggle()
+                        SettingsManager.shared.toggleKeepAwake()
                     }
 
                     // 擦屏模式锁内置键盘，仅对带内置键盘的便携机型（MacBook）有意义；
@@ -150,7 +150,7 @@ struct PopoverContentView: View {
         .background(
             BackgroundHost(
                 sceneID: definition.background,
-                appearance: settings.themeAppearance(for: settings.appTheme),
+                appearance: settings.themeAppearance,
                 cornerRadius: 12,
                 isVisible: panelVisibility.isVisible
             )
