@@ -92,6 +92,7 @@ final class KeyboardLockService: KeyboardLocking {
     /// 避免媒体键/亮度/音量/电源键等因 subtype 差异被漏过。
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            EventTapDiagnostics.recordDisabled(tap: "keyboardLock", type: type)
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }

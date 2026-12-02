@@ -19,7 +19,7 @@ import OSLog
 @MainActor
 final class ActivationPolicyService {
 
-    private let logger = AppLogger(category: "ActivationPolicy")
+    private let logger = AppLogger(category: "ActivationPolicy", mirrorsToJournal: false)
     private var observations: [NSObjectProtocol] = []
     private var isRegular = false
 

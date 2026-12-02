@@ -193,6 +193,7 @@ final class TitlebarGestureService: TitlebarGestureControlling {
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            EventTapDiagnostics.recordDisabled(tap: "titlebarGesture", type: type)
             resetGestureAndHidePreview()
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)

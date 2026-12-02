@@ -304,6 +304,7 @@ final class FindMouseService: FindMouseControlling {
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            EventTapDiagnostics.recordDisabled(tap: "findMouse", type: type)
             stateLock.lock()
             detector.reset()
             stateLock.unlock()

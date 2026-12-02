@@ -11,136 +11,6 @@ import os
 
 actor DiagnosticLogService {
 
-    enum Level: String, Codable, Sendable {
-        case debug
-        case info
-        case warning
-        case error
-    }
-
-    enum Privacy: String, Codable, Sendable {
-        case `public`
-        case privateLocal
-        case secret
-    }
-
-    enum Value: Codable, Sendable, Equatable {
-        case string(String)
-        case integer(Int64)
-        case unsignedInteger(UInt64)
-        case double(Double)
-        case bool(Bool)
-        case array([Value])
-        case object([String: Value])
-        case null
-
-        init(from decoder: Decoder) throws {
-            let container = try decoder.singleValueContainer()
-            if container.decodeNil() { self = .null } else if let value = try? container.decode(Bool.self) {
-                self = .bool(value)
-            } else if let value = try? container.decode(Int64.self) {
-                self = .integer(value)
-            } else if let value = try? container.decode(UInt64.self) {
-                self = .unsignedInteger(value)
-            } else if let value = try? container.decode(Double.self) {
-                self = .double(value)
-            } else if let value = try? container.decode(String.self) {
-                self = .string(value)
-            } else if let value = try? container.decode([Value].self) {
-                self = .array(value)
-            } else {
-                self = .object(try container.decode([String: Value].self))
-            }
-        }
-
-        func encode(to encoder: Encoder) throws {
-            var container = encoder.singleValueContainer()
-            switch self {
-            case .string(let value): try container.encode(value)
-            case .integer(let value): try container.encode(value)
-            case .unsignedInteger(let value): try container.encode(value)
-            case .double(let value): try container.encode(value)
-            case .bool(let value): try container.encode(value)
-            case .array(let value): try container.encode(value)
-            case .object(let value): try container.encode(value)
-            case .null: try container.encodeNil()
-            }
-        }
-    }
-
-    struct Field: Codable, Sendable, Equatable {
-        let value: Value
-        let privacy: Privacy
-
-        static func publicValue(_ value: String) -> Field {
-            Field(value: .string(value), privacy: .public)
-        }
-
-        static func privateValue(_ value: String) -> Field {
-            Field(value: .string(value), privacy: .privateLocal)
-        }
-
-        static func privateValue(_ value: Value) -> Field {
-            Field(value: value, privacy: .privateLocal)
-        }
-
-        static let secret = Field(value: .string("<redacted>"), privacy: .secret)
-    }
-
-    struct Record: Codable, Sendable, Equatable {
-        let schemaVersion: Int
-        let eventVersion: Int
-        let sessionID: String
-        let timestamp: Date
-        let level: Level
-        let category: String
-        let action: String
-        let fields: [String: Field]
-
-        init(
-            timestamp: Date,
-            level: Level,
-            category: String,
-            action: String,
-            fields: [String: Field],
-            eventVersion: Int = 1,
-            sessionID: String = DiagnosticLogService.sessionID
-        ) {
-            schemaVersion = 3
-            self.eventVersion = eventVersion
-            self.sessionID = sessionID
-            self.timestamp = timestamp
-            self.level = level
-            self.category = category
-            self.action = action
-            self.fields = fields
-        }
-    }
-
-    enum ProbeStatus: String, Codable, Sendable {
-        case success
-        case degraded
-        case unavailable
-        case unsupported
-        case failure
-    }
-
-    struct Configuration: Sendable {
-        let directory: URL
-        let retentionDays: Int
-        let maximumBytes: UInt64
-
-        static var production: Configuration {
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            return Configuration(
-                directory: base.appendingPathComponent("Light Stats/Diagnostics", isDirectory: true),
-                retentionDays: 7,
-                maximumBytes: 50 * 1_024 * 1_024
-            )
-        }
-    }
-
     static let shared = DiagnosticLogService(configuration: .production)
     nonisolated static let sessionID = UUID().uuidString
     nonisolated static var diagnosticsDirectoryURL: URL { Configuration.production.directory }
@@ -172,6 +42,8 @@ actor DiagnosticLogService {
     private let configuration: Configuration
     private let encoder: JSONEncoder
     private let fileManager: FileManager
+    private let dayFormatter: DateFormatter
+    private var directoryPrepared = false
     private var currentDay: String?
     private var currentHandle: FileHandle?
     private var lastCleanupAt: Date = .distantPast
@@ -183,6 +55,12 @@ actor DiagnosticLogService {
         encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .iso8601)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        dayFormatter = formatter
     }
 
     /// Test seam: reset sample, state-change, and heartbeat throttle state.
@@ -197,17 +75,20 @@ actor DiagnosticLogService {
         level: Level = .info,
         category: String,
         action: String,
-        fields: [String: Field] = [:]
+        fields: [String: Field] = [:],
+        correlationID: String? = nil
     ) {
-        let record = Record(
-            timestamp: Date(),
-            level: level,
-            category: category,
-            action: action,
-            fields: sanitized(fields)
+        enqueue(
+            Record(
+                timestamp: Date(),
+                level: level,
+                category: category,
+                action: action,
+                fields: fields,
+                correlationID: correlationID
+            ),
+            kind: .important
         )
-        guard buffer.enqueue(record, kind: .important) else { return }
-        Task { await shared.drain() }
     }
 
     nonisolated static func recordSample(
@@ -215,17 +96,18 @@ actor DiagnosticLogService {
         action: String,
         fields: [String: Field] = [:]
     ) {
-        let cleaned = sanitized(fields)
-        guard policy.allowsSample(category: category, action: action, at: Date()) else { return }
-        let record = Record(
-            timestamp: Date(),
-            level: .info,
-            category: category,
-            action: action,
-            fields: cleaned
+        let now = Date()
+        guard policy.allowsSample(category: category, action: action, at: now) else { return }
+        enqueue(
+            Record(
+                timestamp: now,
+                level: .info,
+                category: category,
+                action: action,
+                fields: fields
+            ),
+            kind: .sample
         )
-        guard buffer.enqueue(record, kind: .sample) else { return }
-        Task { await shared.drain() }
     }
 
     /// Writes the first observed state, every state change, and a sparse heartbeat while unchanged.
@@ -235,17 +117,28 @@ actor DiagnosticLogService {
         action: String,
         identity: String = "default",
         fingerprint: String? = nil,
-        fields: [String: Field] = [:]
+        fields: [String: Field] = [:],
+        correlationID: String? = nil
     ) {
-        let cleaned = sanitized(fields)
+        let now = Date()
         guard policy.allowsState(
             category: category,
             action: action,
             identity: identity,
-            fingerprint: fingerprint ?? canonicalString(cleaned),
-            at: Date()
+            fingerprint: fingerprint ?? canonicalString(fields),
+            at: now
         ) else { return }
-        record(level: level, category: category, action: action, fields: cleaned)
+        enqueue(
+            Record(
+                timestamp: now,
+                level: level,
+                category: category,
+                action: action,
+                fields: fields,
+                correlationID: correlationID
+            ),
+            kind: .important
+        )
     }
 
     /// Standard collector diagnostic. Missing data is explicit instead of collapsing into nil.
@@ -258,6 +151,15 @@ actor DiagnosticLogService {
         source: String,
         fields: [String: Field] = [:]
     ) {
+        let now = Date()
+        let fingerprint = "\(status.rawValue)|\(reasonCode)|\(source)"
+        guard policy.allowsState(
+            category: "probe",
+            action: operation,
+            identity: identity ?? component,
+            fingerprint: fingerprint,
+            at: now
+        ) else { return }
         var payload = fields
         payload["component"] = .publicValue(component)
         payload["status"] = .publicValue(status.rawValue)
@@ -268,13 +170,15 @@ actor DiagnosticLogService {
         case .degraded, .unavailable, .unsupported: .warning
         case .failure: .error
         }
-        recordState(
-            level: level,
-            category: "probe",
-            action: operation,
-            identity: identity ?? component,
-            fingerprint: "\(status.rawValue)|\(reasonCode)|\(source)",
-            fields: payload
+        enqueue(
+            Record(
+                timestamp: now,
+                level: level,
+                category: "probe",
+                action: operation,
+                fields: payload
+            ),
+            kind: .important
         )
     }
 
@@ -289,6 +193,7 @@ actor DiagnosticLogService {
             category: category,
             action: "message",
             identity: message,
+            fingerprint: message,
             fields: ["message": .privateValue(message)]
         )
     }
@@ -303,17 +208,43 @@ actor DiagnosticLogService {
         action: String,
         identity: String,
         interval: TimeInterval,
-        fields: [String: Field] = [:]
+        fields: [String: Field] = [:],
+        correlationID: String? = nil
     ) {
-        let cleaned = sanitized(fields)
+        let now = Date()
         guard let suppressed = policy.throttledCount(
             category: category,
             action: action,
             identity: identity,
             interval: interval,
-            at: Date()
+            at: now
         ) else { return }
-        record(level: level, category: category, action: action, fields: throttledFields(cleaned, suppressed: suppressed))
+        enqueue(
+            Record(
+                timestamp: now,
+                level: level,
+                category: category,
+                action: action,
+                fields: throttledFields(fields, suppressed: suppressed),
+                correlationID: correlationID
+            ),
+            kind: .important
+        )
+    }
+
+    /// Best-effort synchronous flush used on process termination so final lifecycle events reach disk.
+    nonisolated static func flushSync(timeout: TimeInterval = 0.5) {
+        let semaphore = DispatchSemaphore(value: 0)
+        Task.detached(priority: .userInitiated) {
+            await shared.flush()
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + timeout)
+    }
+
+    nonisolated private static func enqueue(_ record: Record, kind: DiagnosticRecordBuffer.Kind) {
+        guard buffer.enqueue(record, kind: kind) else { return }
+        Task.detached(priority: .utility) { await shared.drain() }
     }
 
     /// Payload of a throttled record: the original fields plus how many identical
@@ -352,22 +283,42 @@ actor DiagnosticLogService {
 
     func drain() {
         while let batch = Self.buffer.nextBatch() {
-            for record in batch {
-                append(record)
-            }
+            appendBatch(batch)
         }
     }
 
     func append(_ record: Record) {
-        guard !isClosed else { return }
+        appendBatch([record])
+    }
+
+    private func appendBatch(_ batch: [Record]) {
+        guard !isClosed, !batch.isEmpty else { return }
         do {
             try prepareDirectory()
-            try cleanUpIfNeeded(referenceDate: record.timestamp)
-            try rotateIfNeeded(for: record.timestamp)
-            var data = try encoder.encode(record)
-            data.append(0x0A)
-            try currentHandle?.write(contentsOf: data)
+            var pendingData = Data()
+            for rawRecord in batch {
+                let record = rawRecord.withSanitizedFields()
+                let day = dayFormatter.string(from: record.timestamp)
+                let needsCleanup = record.timestamp.timeIntervalSince(lastCleanupAt) >= Self.cleanupInterval
+                if currentDay != day || currentHandle == nil || needsCleanup {
+                    if !pendingData.isEmpty {
+                        try currentHandle?.write(contentsOf: pendingData)
+                        pendingData.removeAll(keepingCapacity: true)
+                    }
+                    if needsCleanup {
+                        try cleanUp(referenceDate: record.timestamp)
+                    }
+                    try rotateIfNeeded(for: day)
+                }
+                let encoded = try encoder.encode(record)
+                pendingData.append(encoded)
+                pendingData.append(0x0A)
+            }
+            if !pendingData.isEmpty {
+                try currentHandle?.write(contentsOf: pendingData)
+            }
         } catch {
+            directoryPrepared = false
             Self.systemLog.error("Diagnostic write failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -434,22 +385,18 @@ actor DiagnosticLogService {
         )
     }
 
-    private func cleanUpIfNeeded(referenceDate: Date) throws {
-        guard referenceDate.timeIntervalSince(lastCleanupAt) >= Self.cleanupInterval else { return }
-        try cleanUp(referenceDate: referenceDate)
-    }
-
     private func prepareDirectory() throws {
+        guard !directoryPrepared else { return }
         try fileManager.createDirectory(
             at: configuration.directory,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
         try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: configuration.directory.path)
+        directoryPrepared = true
     }
 
-    private func rotateIfNeeded(for date: Date) throws {
-        let day = Self.dayString(date)
+    private func rotateIfNeeded(for day: String) throws {
         guard currentDay != day || currentHandle == nil else { return }
         try closeCurrentFile()
         let url = configuration.directory.appendingPathComponent("diagnostics-v3-\(day).jsonl")
@@ -470,10 +417,11 @@ actor DiagnosticLogService {
     }
 
     private func closeCurrentFile() throws {
-        try currentHandle?.synchronize()
-        try currentHandle?.close()
+        let handle = currentHandle
         currentHandle = nil
         currentDay = nil
+        try handle?.synchronize()
+        try handle?.close()
     }
 
     private func diagnosticFiles() throws -> [DiagnosticFile] {
@@ -524,233 +472,9 @@ actor DiagnosticLogService {
         }
     }
 
-    nonisolated private static func dayString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .iso8601)
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
-    }
-
     private struct DiagnosticFile {
         let url: URL
         let modifiedAt: Date
         let size: UInt64
-    }
-}
-
-/// Process-wide semantic rate control. Events are never severity-filtered.
-/// Samples use a fixed cadence; states write on change plus a sparse heartbeat;
-/// throttled events write the first occurrence plus at most one per interval.
-nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
-    private let lock = NSLock()
-    private var sampleInterval: TimeInterval
-    private var stateHeartbeatInterval: TimeInterval
-    private var lastSampleAt: [String: Date] = [:]
-    private var lastStateAt: [String: Date] = [:]
-    private var lastStateFingerprint: [String: String] = [:]
-    private var lastThrottledAt: [String: Date] = [:]
-    private var throttledSuppressed: [String: Int] = [:]
-
-    init(
-        sampleInterval: TimeInterval = DiagnosticLogService.defaultSampleInterval,
-        stateHeartbeatInterval: TimeInterval = DiagnosticLogService.defaultStateHeartbeatInterval
-    ) {
-        self.sampleInterval = sampleInterval
-        self.stateHeartbeatInterval = stateHeartbeatInterval
-    }
-
-    func reset(
-        sampleInterval: TimeInterval,
-        stateHeartbeatInterval: TimeInterval = DiagnosticLogService.defaultStateHeartbeatInterval
-    ) {
-        lock.lock()
-        self.sampleInterval = sampleInterval
-        self.stateHeartbeatInterval = stateHeartbeatInterval
-        lastSampleAt.removeAll()
-        lastStateAt.removeAll()
-        lastStateFingerprint.removeAll()
-        lastThrottledAt.removeAll()
-        throttledSuppressed.removeAll()
-        lock.unlock()
-    }
-
-    func allowsSample(category: String, action: String, at date: Date) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = "\(category).\(action)"
-        if let last = lastSampleAt[key], date.timeIntervalSince(last) < sampleInterval {
-            return false
-        }
-        lastSampleAt[key] = date
-        return true
-    }
-
-    func allowsState(
-        category: String,
-        action: String,
-        identity: String,
-        fingerprint: String,
-        at date: Date
-    ) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = "\(category).\(action).\(identity)"
-        if lastStateFingerprint[key] != fingerprint {
-            lastStateFingerprint[key] = fingerprint
-            lastStateAt[key] = date
-            return true
-        }
-        guard let last = lastStateAt[key], date.timeIntervalSince(last) < stateHeartbeatInterval else {
-            lastStateAt[key] = date
-            return true
-        }
-        return false
-    }
-
-    /// `nil` means "fold into the next record"; otherwise the returned count is how many
-    /// identical occurrences were swallowed since the previous emitted record.
-    func throttledCount(
-        category: String,
-        action: String,
-        identity: String,
-        interval: TimeInterval,
-        at date: Date
-    ) -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = "\(category).\(action).\(identity)"
-        let suppressed = throttledSuppressed[key] ?? 0
-        if let last = lastThrottledAt[key], date.timeIntervalSince(last) < max(interval, 0) {
-            throttledSuppressed[key] = suppressed + 1
-            return nil
-        }
-        lastThrottledAt[key] = date
-        throttledSuppressed[key] = 0
-        return suppressed
-    }
-}
-
-nonisolated final class DiagnosticRecordBuffer: @unchecked Sendable {
-    private static let batchSize = 128
-    private static let maximumSamples = 256
-    private static let maximumImportantRecords = 2_048
-
-    enum Kind {
-        case important
-        case sample
-    }
-
-    private let lock = NSLock()
-    private var importantRecords: [DiagnosticLogService.Record] = []
-    private var samples: [DiagnosticLogService.Record] = []
-    private var coalescedSamples: [String: DiagnosticLogService.Record] = [:]
-    private var coalescedCount = 0
-    private var droppedImportantCount = 0
-    private var workerRunning = false
-
-    func enqueue(_ record: DiagnosticLogService.Record, kind: Kind) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        switch kind {
-        case .sample:
-            if samples.count < Self.maximumSamples {
-                samples.append(record)
-            } else {
-                coalescedSamples["\(record.category).\(record.action)"] = record
-                coalescedCount += 1
-            }
-        case .important:
-            if importantRecords.count >= Self.maximumImportantRecords {
-                importantRecords.removeFirst()
-                droppedImportantCount += 1
-            }
-            importantRecords.append(record)
-        }
-        guard !workerRunning else { return false }
-        workerRunning = true
-        return true
-    }
-
-    func nextBatch() -> [DiagnosticLogService.Record]? {
-        lock.lock()
-        defer { lock.unlock() }
-        appendBackpressureRecordIfNeeded()
-        if importantRecords.isEmpty && samples.isEmpty && !coalescedSamples.isEmpty {
-            samples.append(contentsOf: coalescedSamples.values.sorted { $0.category < $1.category })
-            coalescedSamples.removeAll()
-            importantRecords.append(DiagnosticLogService.Record(
-                timestamp: Date(),
-                level: .warning,
-                category: "logging",
-                action: "backpressure",
-                fields: [
-                    "coalescedSampleCount": .publicValue(String(coalescedCount))
-                ]
-            ))
-            coalescedCount = 0
-        }
-        guard !importantRecords.isEmpty || !samples.isEmpty else {
-            workerRunning = false
-            return nil
-        }
-        var batch = Array(importantRecords.prefix(Self.batchSize))
-        importantRecords.removeFirst(batch.count)
-        let remaining = Self.batchSize - batch.count
-        if remaining > 0 {
-            let sampleBatch = Array(samples.prefix(remaining))
-            samples.removeFirst(sampleBatch.count)
-            batch.append(contentsOf: sampleBatch)
-        }
-        return batch
-    }
-
-    private func appendBackpressureRecordIfNeeded() {
-        guard droppedImportantCount > 0 else { return }
-        if importantRecords.count >= Self.maximumImportantRecords {
-            importantRecords.removeFirst()
-            droppedImportantCount += 1
-        }
-        importantRecords.append(DiagnosticLogService.Record(
-            timestamp: Date(),
-            level: .warning,
-            category: "logging",
-            action: "backpressure",
-            fields: [
-                "droppedImportantCount": .publicValue(String(droppedImportantCount))
-            ]
-        ))
-        droppedImportantCount = 0
-    }
-}
-
-nonisolated private enum SensitiveLogFilter {
-    private static let patterns = [
-        "(?i)bearer\\s+[A-Za-z0-9._~+/-]+=*",
-        "(?i)\\bsk-[A-Za-z0-9_-]{8,}\\b",
-        "(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b",
-        "(?i)(authorization|api[_-]?key|access[_-]?token|refresh[_-]?token)[\\s:=\"']+[^\\s,;]+"
-    ]
-
-    static func sanitize(_ value: DiagnosticLogService.Value) -> DiagnosticLogService.Value {
-        switch value {
-        case .string(let string): return .string(sanitize(string))
-        case .array(let values): return .array(values.map(sanitize))
-        case .object(let values): return .object(values.mapValues(sanitize))
-        case .integer, .unsignedInteger, .double, .bool, .null: return value
-        }
-    }
-
-    private static func sanitize(_ value: String) -> String {
-        var result = value.replacingOccurrences(of: NSHomeDirectory(), with: "~")
-        for pattern in patterns {
-            result = result.replacingOccurrences(
-                of: pattern,
-                with: "<redacted>",
-                options: .regularExpression
-            )
-        }
-        return result
     }
 }
