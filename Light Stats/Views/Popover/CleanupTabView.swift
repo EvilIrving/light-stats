@@ -42,7 +42,7 @@ struct CleanupTabView: View {
         .alert("cleanup.appNotResponding".localized, isPresented: $showForceTerminateAlert) {
             Button("cleanup.forceQuit".localized, role: .destructive) {
                 if let app = appToTerminate {
-                    _ = appManager.forceTerminateApp(app)
+                    forceTerminateApp(app)
                 }
             }
             Button("cleanup.cancel".localized, role: .cancel) {}
@@ -310,6 +310,16 @@ struct CleanupTabView: View {
         }
     }
 
+    private func forceTerminateApp(_ app: RunningApp) {
+        guard !terminatingApps.contains(app.id) else { return }
+        terminatingApps.insert(app.id)
+
+        Task {
+            _ = await appManager.forceTerminateAppAsync(app)
+            terminatingApps.remove(app.id)
+        }
+    }
+
     private func terminatePinnedBatch() {
         guard !isPinnedBatchTerminating else { return }
         let plan = CleanupPinnedGroupPolicy.batchTerminationPlan(from: appManager.pinnedRunningApps)
@@ -327,10 +337,9 @@ struct CleanupTabView: View {
                     terminatingApps.remove(app.id)
                 }
                 isPinnedBatchTerminating = false
-                if result.failed > 0,
-                   let survivor = appManager.pinnedRunningApps.first(where: {
-                       appManager.isProcessAlive($0.id)
-                   }) {
+                if let survivor = result.failedApps.first(where: {
+                    appManager.isProcessAlive($0.id)
+                }) {
                     appToTerminate = survivor
                     showForceTerminateAlert = true
                 }

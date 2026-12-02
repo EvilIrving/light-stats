@@ -33,7 +33,10 @@ extension AppDelegate {
         fields["reason"] = reason.rawValue
         fields["recentOutsideClick"] = String(isRecentOutsideClick())
 
-        if let termination = appMemoryManager.activeTermination {
+        if let termination = appMemoryManager.activeTermination(
+            matchingBundleIdentifier: frontmost?.bundleIdentifier,
+            pid: frontmostPid
+        ) {
             fields["terminationInFlight"] = "true"
             fields["terminationTarget"] = termination.appName
             fields["terminationTargetBundleId"] = termination.bundleIdentifier ?? "none"

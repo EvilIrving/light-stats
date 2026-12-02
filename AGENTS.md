@@ -180,6 +180,7 @@ Light Stats/
 │   ├── FanHardwarePolicy.swift      # noFanKeys → hide fan surfaces; read failures stay visible
 │   ├── BatteryHardwarePolicy.swift  # no internal battery → hide battery surfaces
 │   ├── CleanupPinnedGroupPolicy.swift # Cleanup pinned batch-quit group: keys, partition, plan
+│   ├── ProcessTerminationPolicy.swift # Graceful-quit polling and orphaned-child cleanup policy
 │   ├── AppWindowPolicy.swift        # Which of our own windows are "real app" windows
 │   ├── SnapWindowEligibility.swift  # Three-layer "is this a real window" filter
 │   ├── SnapConfigurationBox.swift   # Lock-guarded config for the tap and AX threads

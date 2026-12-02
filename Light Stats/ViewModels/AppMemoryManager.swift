@@ -24,7 +24,27 @@ final class AppMemoryManager: ObservableObject {
         let forced: Bool
     }
 
-    private(set) var activeTermination: ActiveTermination?
+    struct PinnedBatchResult {
+        let requested: Int
+        let failedApps: [AppGroup]
+    }
+
+    private var activeTerminations: [pid_t: ActiveTermination] = [:]
+
+    var activeTermination: ActiveTermination? {
+        activeTerminations.values.first
+    }
+
+    func activeTermination(matchingBundleIdentifier bundleId: String?, pid: pid_t) -> ActiveTermination? {
+        if let exact = activeTerminations[pid] {
+            return exact
+        }
+        if let bundleId, !bundleId.isEmpty,
+           let byBundle = activeTerminations.values.first(where: { $0.bundleIdentifier == bundleId }) {
+            return byBundle
+        }
+        return activeTerminations.values.first
+    }
 
     @Published var runningApps: [AppGroup] = []
     /// Currently running members of the pinned batch-quit group (may be empty).
@@ -45,6 +65,7 @@ final class AppMemoryManager: ObservableObject {
     private var isMonitoring = false
     private var isUpdating = false
     private var needsAnotherUpdate = false
+    private var needsFreshSample = false
     private var activeUpdateTask: Task<Void, Never>?
     private var updateGeneration = 0
 
@@ -102,10 +123,11 @@ final class AppMemoryManager: ObservableObject {
         activeUpdateTask = nil
         isUpdating = false
         needsAnotherUpdate = false
+        needsFreshSample = false
     }
 
-    func updateRunningApps() async {
-        queueUpdate()
+    func updateRunningApps(forceRefresh: Bool = false) async {
+        queueUpdate(forceRefresh: forceRefresh)
         await activeUpdateTask?.value
     }
 
@@ -121,8 +143,11 @@ final class AppMemoryManager: ObservableObject {
         timer = scheduled
     }
 
-    private func queueUpdate() {
+    private func queueUpdate(forceRefresh: Bool = false) {
         needsAnotherUpdate = true
+        if forceRefresh {
+            needsFreshSample = true
+        }
 
         guard activeUpdateTask == nil else { return }
         updateGeneration += 1
@@ -138,16 +163,18 @@ final class AppMemoryManager: ObservableObject {
     private func runUpdateLoop() async {
         while needsAnotherUpdate && !Task.isCancelled {
             needsAnotherUpdate = false
+            let forceRefresh = needsFreshSample
+            needsFreshSample = false
             isUpdating = true
-            await updateRunningAppsInternal()
+            await updateRunningAppsInternal(forceRefresh: forceRefresh)
             guard !Task.isCancelled else { return }
             isUpdating = false
         }
     }
 
-    private func updateRunningAppsInternal() async {
+    private func updateRunningAppsInternal(forceRefresh: Bool) async {
         // Step 1: Collect process memory, launchd job table, and detailed memory off MainActor.
-        let topProcesses = await processService.getTopMemoryProcesses(count: 0)
+        let topProcesses = await processService.getTopMemoryProcesses(count: 0, forceRefresh: forceRefresh)
         guard !Task.isCancelled else { return }
 
         let registry = launchdJobRegistry
@@ -190,18 +217,10 @@ final class AppMemoryManager: ObservableObject {
 
     // MARK: - App Control
 
-    /// Trigger system memory cleanup
-    func triggerMemoryCleanup() async {
-        DiagnosticLogService.record(category: "memoryCleanup", action: "requested")
-        await processService.triggerMemoryCleanup()
-        await updateRunningApps()
-        DiagnosticLogService.record(category: "memoryCleanup", action: "completed")
-    }
-
     /// Terminate an app group
     func terminateApp(_ app: AppGroup) -> Bool {
-        activeTermination = Self.makeActiveTermination(app, forced: false)
-        defer { activeTermination = nil }
+        activeTerminations[app.id] = Self.makeActiveTermination(app, forced: false)
+        defer { activeTerminations.removeValue(forKey: app.id) }
         recordTerminationRequested(app, forced: false)
         let success = processService.terminateApp(app)
         recordTermination(app, forced: false, success: success)
@@ -210,19 +229,36 @@ final class AppMemoryManager: ObservableObject {
 
     /// Force terminate an app group
     func forceTerminateApp(_ app: AppGroup) -> Bool {
-        activeTermination = Self.makeActiveTermination(app, forced: true)
-        defer { activeTermination = nil }
+        activeTerminations[app.id] = Self.makeActiveTermination(app, forced: true)
+        defer { activeTerminations.removeValue(forKey: app.id) }
         recordTerminationRequested(app, forced: true)
         let success = processService.forceTerminateApp(app)
         recordTermination(app, forced: true, success: success)
         return success
     }
 
-    /// Async terminate with reliable two-stage strategy
+    /// Force terminate an app group, wait briefly for kernel reap, then force-refresh the list.
+    func forceTerminateAppAsync(_ app: AppGroup) async -> Bool {
+        let startedAt = Date()
+        activeTerminations[app.id] = Self.makeActiveTermination(app, forced: true)
+        defer { activeTerminations.removeValue(forKey: app.id) }
+        recordTerminationRequested(app, forced: true)
+        let success = await processService.forceTerminateAppAsync(app)
+        recordTermination(
+            app,
+            forced: true,
+            success: success,
+            durationMilliseconds: Int(Date().timeIntervalSince(startedAt) * 1_000)
+        )
+        await updateRunningApps(forceRefresh: true)
+        return success
+    }
+
+    /// Async graceful terminate (never escalates main app to SIGKILL automatically).
     func terminateAppAsync(_ app: AppGroup, refresh: Bool = true) async -> Bool {
         let startedAt = Date()
-        activeTermination = Self.makeActiveTermination(app, forced: false)
-        defer { activeTermination = nil }
+        activeTerminations[app.id] = Self.makeActiveTermination(app, forced: false)
+        defer { activeTerminations.removeValue(forKey: app.id) }
         recordTerminationRequested(app, forced: false)
         let success = await processService.terminateAppAsync(app)
         recordTermination(
@@ -232,7 +268,7 @@ final class AppMemoryManager: ObservableObject {
             durationMilliseconds: Int(Date().timeIntervalSince(startedAt) * 1_000)
         )
         if success && refresh {
-            await updateRunningApps()
+            await updateRunningApps(forceRefresh: true)
         }
         return success
     }
@@ -265,33 +301,38 @@ final class AppMemoryManager: ObservableObject {
         return true
     }
 
-    /// Serial batch quit for the pinned group. One refresh at the end; single-slot activeTermination.
-    func terminatePinnedAppsAsync() async -> (requested: Int, failed: Int) {
+    /// Concurrent batch quit for the pinned group. One fresh sample at the end.
+    func terminatePinnedAppsAsync() async -> PinnedBatchResult {
         let plan = CleanupPinnedGroupPolicy.batchTerminationPlan(from: pinnedRunningApps)
-        guard !plan.isEmpty else { return (0, 0) }
+        guard !plan.isEmpty else { return PinnedBatchResult(requested: 0, failedApps: []) }
         DiagnosticLogService.record(
             category: "process",
             action: "pinnedBatchRequested",
             fields: ["count": String(plan.count)]
         )
-        var failed = 0
-        for app in plan {
-            let success = await terminateAppAsync(app, refresh: false)
+        let tasks: [(AppGroup, Task<Bool, Never>)] = plan.map { app in
+            (app, Task { @MainActor in
+                await self.terminateAppAsync(app, refresh: false)
+            })
+        }
+        var failedApps: [AppGroup] = []
+        for (app, task) in tasks {
+            let success = await task.value
             if !success {
-                failed += 1
+                failedApps.append(app)
             }
         }
-        await updateRunningApps()
+        await updateRunningApps(forceRefresh: true)
         DiagnosticLogService.record(
-            level: failed == 0 ? .info : .error,
+            level: failedApps.isEmpty ? .info : .error,
             category: "process",
             action: "pinnedBatchCompleted",
             fields: [
                 "requested": String(plan.count),
-                "failed": String(failed)
+                "failed": String(failedApps.count)
             ]
         )
-        return (plan.count, failed)
+        return PinnedBatchResult(requested: plan.count, failedApps: failedApps)
     }
 
     private func applyPinnedPartition(pinnedKeys: Set<String>) {

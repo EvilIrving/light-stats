@@ -21,20 +21,23 @@ nonisolated func responsibility_get_pid_responsible_for_pid(_ pid: pid_t) -> pid
 protocol ProcessServiceProtocol {
     func getBundleInfo(for pid: pid_t) -> ProcessBundleInfo
     func getProcessName(for pid: pid_t) -> String?
-    func getTopMemoryProcesses(count: Int) async -> [TopProcessInfo]
-    func triggerMemoryCleanup() async
+    func getTopMemoryProcesses(count: Int, forceRefresh: Bool) async -> [TopProcessInfo]
     func terminateApp(_ app: AppGroup) -> Bool
     func forceTerminateApp(_ app: AppGroup) -> Bool
+    func forceTerminateAppAsync(_ app: AppGroup) async -> Bool
     func terminateAppAsync(_ app: AppGroup) async -> Bool
     func isProcessAlive(_ pid: pid_t) -> Bool
+}
+
+extension ProcessServiceProtocol {
+    func getTopMemoryProcesses(count: Int) async -> [TopProcessInfo] {
+        await getTopMemoryProcesses(count: count, forceRefresh: false)
+    }
 }
 
 final class ProcessService: ProcessServiceProtocol {
 
     static let shared = ProcessService()
-
-    private let memoryCleanupLock = NSLock()
-    private var isMemoryCleanupRunning = false
 
     private init() {}
 
@@ -82,8 +85,8 @@ final class ProcessService: ProcessServiceProtocol {
 
     // MARK: - Native Sampling
 
-    func getTopMemoryProcesses(count: Int) async -> [TopProcessInfo] {
-        let rows = await ProcessSampler.shared.sample().sorted {
+    func getTopMemoryProcesses(count: Int, forceRefresh: Bool = false) async -> [TopProcessInfo] {
+        let rows = await ProcessSampler.shared.sample(forceRefresh: forceRefresh).sorted {
             if $0.memoryBytes == $1.memoryBytes { return $0.pid < $1.pid }
             return ($0.memoryBytes ?? 0) > ($1.memoryBytes ?? 0)
         }
@@ -97,34 +100,28 @@ final class ProcessService: ProcessServiceProtocol {
         return kill(pid, 0) == 0 || errno == EPERM
     }
 
-    private func killProcessGracefully(_ identity: ProcessIdentity) async -> Bool {
-        guard ProcessSignalGuard.send(SIGTERM, to: identity) else { return false }
-        do {
-            try await Task.sleep(for: .milliseconds(500))
-        } catch {
-            return false
-        }
-        guard isProcessAlive(identity.pid) else { return true }
-        return ProcessSignalGuard.send(SIGKILL, to: identity)
+    func terminateAppAsync(_ app: AppGroup) async -> Bool {
+        guard app.isTerminable, let identity = app.processIdentities[app.id] else { return false }
+
+        let outcome = await ProcessTerminationPolicy.requestGracefulExit(
+            identity: identity,
+            requestAppTerminate: {
+                guard let mainApp = NSRunningApplication(processIdentifier: identity.pid),
+                      ProcessIdentityReader.read(identity.pid) == identity else { return false }
+                return mainApp.terminate()
+            }
+        )
+
+        guard outcome == .exited else { return false }
+        await terminateSurvivingTerminableChildren(app)
+        return true
     }
 
-    func terminateAppAsync(_ app: AppGroup) async -> Bool {
-        guard let identity = verifiedMainIdentity(app) else { return false }
-        if let mainApp = NSRunningApplication(processIdentifier: app.id),
-           ProcessIdentityReader.read(app.id) == identity, mainApp.terminate() {
-            do {
-                try await Task.sleep(for: .milliseconds(300))
-            } catch {
-                return false
-            }
-            if !isProcessAlive(app.id) {
-                await terminateSurvivingTerminableChildren(app)
-                return true
-            }
-        }
-        let success = await killProcessGracefully(identity)
-        if success { await terminateSurvivingTerminableChildren(app) }
-        return success
+    func forceTerminateAppAsync(_ app: AppGroup) async -> Bool {
+        guard app.isTerminable, let identity = app.processIdentities[app.id] else { return false }
+        let signaled = forceTerminateApp(app)
+        guard signaled else { return false }
+        return await ProcessTerminationPolicy.waitForExit(identity: identity)
     }
 
     private func verifiedMainIdentity(_ app: AppGroup) -> ProcessIdentity? {
@@ -134,55 +131,20 @@ final class ProcessService: ProcessServiceProtocol {
     }
 
     private func terminateSurvivingTerminableChildren(_ app: AppGroup) async {
-        for pid in app.terminablePids where pid != app.id {
-            guard !Task.isCancelled else { return }
-            guard let identity = app.processIdentities[pid], isProcessAlive(pid) else { continue }
-            _ = await killProcessGracefully(identity)
+        let childIdentities: [ProcessIdentity] = app.terminablePids.compactMap { pid in
+            guard pid != app.id, isProcessAlive(pid) else { return nil }
+            return app.processIdentities[pid]
         }
-    }
+        guard !childIdentities.isEmpty else { return }
 
-    /// Trigger system memory cleanup
-    /// Uses memory pressure simulation to encourage system to release purgeable memory
-    func triggerMemoryCleanup() async {
-        guard beginMemoryCleanup() else { return }
-        defer { endMemoryCleanup() }
-
-        await Task.detached(priority: .utility) {
-            // Method 1: Allocate and release memory to trigger system cleanup
-            // This is a safer approach than running 'purge' command which requires sudo
-            let chunkSize = 100 * 1024 * 1024  // 100 MB chunks
-            var chunks: [UnsafeMutableRawPointer] = []
-
-            // Allocate memory to create pressure
-            for _ in 0..<5 {
-                if let chunk = malloc(chunkSize) {
-                    memset(chunk, 0, chunkSize)  // Touch the memory
-                    chunks.append(chunk)
+        await withTaskGroup(of: Void.self) { group in
+            for child in childIdentities {
+                group.addTask {
+                    guard !Task.isCancelled else { return }
+                    _ = await ProcessTerminationPolicy.terminateOrphanedChild(identity: child)
                 }
             }
-
-            // Small delay
-            try? await Task.sleep(nanoseconds: 100_000_000)  // 0.1 second
-
-            // Free the allocated memory
-            for chunk in chunks {
-                free(chunk)
-            }
-        }.value
-    }
-
-    private func beginMemoryCleanup() -> Bool {
-        memoryCleanupLock.lock()
-        defer { memoryCleanupLock.unlock() }
-        guard !isMemoryCleanupRunning else { return false }
-        isMemoryCleanupRunning = true
-        return true
-    }
-
-    private func endMemoryCleanup() {
-        memoryCleanupLock.lock()
-        isMemoryCleanupRunning = false
-        memoryCleanupLock.unlock()
+        }
     }
 
     func terminateApp(_ app: AppGroup) -> Bool {

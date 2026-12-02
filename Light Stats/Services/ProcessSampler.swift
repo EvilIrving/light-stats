@@ -8,9 +8,9 @@ actor ProcessSampler {
     private var latest: [TopProcessInfo] = []
     private var sampledAt: TimeInterval?
 
-    func sample() -> [TopProcessInfo] {
+    func sample(forceRefresh: Bool = false) -> [TopProcessInfo] {
         let now = ProcessInfo.processInfo.systemUptime
-        if let sampledAt, now - sampledAt < 0.5 { return latest }
+        if !forceRefresh, let sampledAt, now - sampledAt < 0.5 { return latest }
         guard let pids = Self.processIDs() else {
             DiagnosticLogService.record(category: "processMemory", action: "enumerationFailed", fields: [
                 "reasonCode": "processListUnavailable", "source": "proc_listallpids"
