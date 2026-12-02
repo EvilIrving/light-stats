@@ -24,6 +24,7 @@ nonisolated enum ProcessIdentityReader {
         var info = proc_bsdinfo()
         info.pbi_pid = UInt32(pid)
         info.pbi_ppid = UInt32(max(0, process.kp_eproc.e_ppid))
+        info.pbi_status = UInt32(process.kp_proc.p_stat)
         info.pbi_start_tvsec = UInt64(start.tv_sec)
         info.pbi_start_tvusec = UInt64(start.tv_usec)
         withUnsafeMutableBytes(of: &info.pbi_name) { destination in

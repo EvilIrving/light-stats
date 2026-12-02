@@ -47,6 +47,7 @@ actor ProcessSampler {
 
     private static func read(_ pid: pid_t, bundles: inout [String: ProcessBundleInfo]) -> TopProcessInfo? {
         guard let bsd = ProcessIdentityReader.bsdInfo(for: pid) else { return nil }
+        guard bsd.pbi_status != UInt32(SZOMB) else { return nil }
         let identity = ProcessIdentityReader.identity(pid: pid, info: bsd)
         var usage = rusage_info_v4()
         let result = withUnsafeMutablePointer(to: &usage) {
