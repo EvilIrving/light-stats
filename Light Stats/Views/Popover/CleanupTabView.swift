@@ -431,7 +431,6 @@ struct CleanupTabView: View {
     private func pinAppWithFeedback(_ app: RunningApp) {
         withAnimation(layoutAnimation) {
             appManager.pinApp(app)
-            isPinnedExpanded = true
         }
     }
 
