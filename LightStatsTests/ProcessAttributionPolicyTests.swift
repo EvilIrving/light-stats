@@ -81,4 +81,10 @@ final class ProcessAttributionPolicyTests: XCTestCase {
             "/Library/SystemExtensions/9CE24822/io.tailscale.ipn.macsys.network-extension.systemextension"
         )
     }
+
+    func testBinExecutablesCountAsSystemPath() {
+        let zsh = ProcessBundleInfo(execPath: "/bin/zsh", bundlePath: nil, bundleId: nil)
+        XCTAssertTrue(zsh.isSystemPath)
+        XCTAssertFalse(shouldShowProcess(zsh, processName: "zsh"))
+    }
 }
