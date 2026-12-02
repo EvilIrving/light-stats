@@ -170,4 +170,51 @@ final class ChildProcessDisplayPolicyTests: XCTestCase {
         let ordered = ChildProcessDisplayPolicy.orderedMembers(members, ownerPID: -1)
         XCTAssertEqual(ordered.map(\.pid), [40, 41, 42])
     }
+
+    // MARK: - Interpreter argument hints & KERN_PROCARGS2 parser
+
+    func testInterpreterArgumentsProduceReadableLabelsAndFullDetail() {
+        let bun = TopProcessInfo(
+            pid: 1, parentPid: 1, command: "/Users/actor/.bun/bin/bun", memoryBytes: 100,
+            identity: ProcessIdentity(pid: 1, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/Users/actor/.bun/bin/bun", bundlePath: nil, bundleId: nil),
+            responsiblePid: 1,
+            arguments: ["/Users/actor/Library/Application Support/tmex/runtime/server.js"]
+        )
+        let tmux = TopProcessInfo(
+            pid: 2, parentPid: 1, command: "/opt/homebrew/Cellar/tmux/3.6b/bin/tmux", memoryBytes: 50,
+            identity: ProcessIdentity(pid: 2, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/Cellar/tmux/3.6b/bin/tmux", bundlePath: nil, bundleId: nil),
+            responsiblePid: 2,
+            arguments: ["-C", "attach-session", "-t", "tmex"]
+        )
+        let py = TopProcessInfo(
+            pid: 3, parentPid: 1, command: "/opt/homebrew/bin/python3", memoryBytes: 20,
+            identity: ProcessIdentity(pid: 3, startSeconds: 1, startMicroseconds: 0),
+            bundleInfo: ProcessBundleInfo(execPath: "/opt/homebrew/bin/python3", bundlePath: nil, bundleId: nil),
+            responsiblePid: 3,
+            arguments: ["-m", "http.server", "8080"]
+        )
+
+        let entries = ChildProcessDisplayPolicy.entries(for: [bun, tmux, py])
+        XCTAssertEqual(entries[0].label, "bun · tmex/server.js")
+        XCTAssertEqual(entries[0].detail, "/Users/actor/.bun/bin/bun /Users/actor/Library/Application Support/tmex/runtime/server.js")
+        XCTAssertEqual(entries[1].label, "tmux · tmex")
+        XCTAssertEqual(entries[2].label, "python3 · http.server")
+    }
+
+    func testParseProcArgs2ExtractsOnlyArgvAndNeverReadsEnvp() {
+        var data = Data()
+        var argc: Int32 = 3
+        withUnsafeBytes(of: &argc) { data.append(contentsOf: $0) }
+        data.append(contentsOf: "/Users/actor/.bun/bin/bun\0\0\0".utf8)
+        data.append(contentsOf: "bun\0".utf8)
+        data.append(contentsOf: "/Users/actor/app/server.js\0".utf8)
+        data.append(contentsOf: "--port=3000\0".utf8)
+        data.append(contentsOf: "SECRET_API_KEY=must_never_leak\0".utf8)
+
+        let args = ProcessArgumentReader.parseProcArgs2(data)
+        XCTAssertEqual(args, ["/Users/actor/app/server.js", "--port=3000"])
+        XCTAssertFalse(args.contains { $0.contains("SECRET_API_KEY") })
+    }
 }

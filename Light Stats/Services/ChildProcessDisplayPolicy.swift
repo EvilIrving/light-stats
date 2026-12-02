@@ -31,7 +31,7 @@ nonisolated enum ChildProcessDisplayPolicy {
         var labels: [String] = []
         labels.reserveCapacity(processes.count)
         for process in processes {
-            let label = label(forCommand: process.command, ownerName: ownerName)
+            let label = label(for: process, ownerName: ownerName)
             labels.append(label)
             occurrences[label, default: 0] += 1
         }
@@ -39,7 +39,7 @@ nonisolated enum ChildProcessDisplayPolicy {
             Entry(
                 pid: process.pid,
                 label: label,
-                detail: process.command,
+                detail: detail(for: process),
                 memoryBytes: process.memoryBytes,
                 showsPID: (occurrences[label] ?? 0) > 1
             )
@@ -60,7 +60,19 @@ nonisolated enum ChildProcessDisplayPolicy {
     }
 
     static func label(for process: TopProcessInfo, ownerName: String? = nil) -> String {
-        label(forCommand: process.command, ownerName: ownerName)
+        let base = label(forCommand: process.command, ownerName: ownerName)
+        guard !process.arguments.isEmpty else { return base }
+        let execName = executableName(forCommand: process.command)
+        guard let hint = ProcessArgumentReader.displayHint(executableName: execName, arguments: process.arguments) else {
+            return base
+        }
+        return "\(base) · \(hint)"
+    }
+
+    static func detail(for process: TopProcessInfo) -> String {
+        guard !process.arguments.isEmpty else { return process.command }
+        let joined = ([process.command] + process.arguments).joined(separator: " ")
+        return joined.count <= 240 ? joined : String(joined.prefix(240)) + "…"
     }
 
     static func label(forCommand command: String, ownerName: String? = nil) -> String {

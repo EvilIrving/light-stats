@@ -19,6 +19,27 @@ nonisolated struct TopProcessInfo: Sendable {
     let identity: ProcessIdentity
     let bundleInfo: ProcessBundleInfo
     let responsiblePid: pid_t
+    let arguments: [String]
+
+    init(
+        pid: pid_t,
+        parentPid: pid_t,
+        command: String,
+        memoryBytes: UInt64?,
+        identity: ProcessIdentity,
+        bundleInfo: ProcessBundleInfo,
+        responsiblePid: pid_t,
+        arguments: [String] = []
+    ) {
+        self.pid = pid
+        self.parentPid = parentPid
+        self.command = command
+        self.memoryBytes = memoryBytes
+        self.identity = identity
+        self.bundleInfo = bundleInfo
+        self.responsiblePid = responsiblePid
+        self.arguments = arguments
+    }
 }
 
 nonisolated enum ProcessAttributionSource: Sendable {

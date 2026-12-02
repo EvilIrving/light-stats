@@ -120,6 +120,7 @@ Light Stats/
 │   ├── ActivationPolicyService.swift # Dock/⌘Tab while one of our real windows is open
 │   ├── ProcessService.swift         # Native footprint sampling + identity-checked process control
 │   ├── ProcessSampler.swift         # All-PID footprint snapshot; unavailable is never RSS
+│   ├── ProcessArgumentReader.swift  # KERN_PROCARGS2 argv reader & display hints for interpreters
 │   ├── ProcessStats.swift           # CPU ranking via system ps (setuid coverage)
 │   ├── ChildProcessDisplayPolicy.swift # Member label + order for an expanded app row
 │   ├── BackgroundOwnerPolicy.swift  # Installed app behind a process no running app claims

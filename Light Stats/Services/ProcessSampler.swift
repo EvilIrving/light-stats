@@ -58,13 +58,9 @@ actor ProcessSampler {
         let pathLength = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
         let path = pathLength > 0 ? String(cString: pathBuffer) : nil
         let responsible = responsibility_get_pid_responsible_for_pid(pid)
-        guard ProcessIdentityReader.read(pid) == identity else { return nil }
-        if let failure {
-            DiagnosticLogService.recordProbe(
-                component: "processMemory", operation: "footprint", identity: "footprint.\(failure)",
-                status: .unavailable, reasonCode: failure == EPERM ? "permissionDenied" : "rusageFailed",
-                source: "proc_pid_rusage", fields: ["errno": .publicValue(String(failure))]
-            )
+        var info = bsd
+        let name = withUnsafePointer(to: &info.pbi_name) {
+            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN * 2)) { String(cString: $0) }
         }
         let bundle: ProcessBundleInfo
         if let path {
@@ -77,14 +73,27 @@ actor ProcessSampler {
         } else {
             bundle = ProcessBundleInfo(execPath: nil, bundlePath: nil, bundleId: nil)
         }
-        var info = bsd
-        let name = withUnsafePointer(to: &info.pbi_name) {
-            $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXCOMLEN * 2)) { String(cString: $0) }
+        let command = path ?? name
+        let execName = ChildProcessDisplayPolicy.executableName(forCommand: command)
+        let arguments: [String]
+        if bundle.bundlePath == nil && ProcessArgumentReader.shouldReadArguments(forExecutableName: execName) {
+            arguments = ProcessArgumentReader.arguments(for: pid)
+        } else {
+            arguments = []
+        }
+        guard ProcessIdentityReader.read(pid) == identity else { return nil }
+        if let failure {
+            DiagnosticLogService.recordProbe(
+                component: "processMemory", operation: "footprint", identity: "footprint.\(failure)",
+                status: .unavailable, reasonCode: failure == EPERM ? "permissionDenied" : "rusageFailed",
+                source: "proc_pid_rusage", fields: ["errno": .publicValue(String(failure))]
+            )
         }
         return TopProcessInfo(
-            pid: pid, parentPid: pid_t(bsd.pbi_ppid), command: path ?? name,
+            pid: pid, parentPid: pid_t(bsd.pbi_ppid), command: command,
             memoryBytes: result == 0 ? usage.ri_phys_footprint : nil,
-            identity: identity, bundleInfo: bundle, responsiblePid: responsible
+            identity: identity, bundleInfo: bundle, responsiblePid: responsible,
+            arguments: arguments
         )
     }
 }
