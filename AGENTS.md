@@ -291,7 +291,7 @@ Light Stats/
 │   ├── Settings/FinderMenuActionsSection.swift
 │   ├── Settings/FinderMenuTemplatesSection.swift
 │   ├── Settings/ActivationSection.swift
-│   ├── Theme/                           # ThemeDefinition + Background Host/Router/Scenes
+│   ├── Theme/                           # ThemeDefinition + Background Host/Router/Optical CALayer
 │   ├── Permission/
 │   │   ├── PermissionAlertCenter.swift    # Themed AX permission panel (borderless)
 │   │   ├── PermissionGuideCardView.swift  # The guide card: sentence, arrow, draggable icon
@@ -328,6 +328,7 @@ Light Stats/
 └── Resources/
     ├── Icons/                       # Metric SVG outlines
     ├── Cursors/                     # Presentation-cursor sprite atlas (+ its attribution)
+    ├── Themes/                      # Cycles optical bases, caustics, and grain (script/generate_theme_optics.py)
     ├── FinderBlank.docx/.xlsx/.pptx # Minimal OOXML blanks (script/generate_finder_templates.py)
     ├── en.lproj/Localizable.strings
     ├── zh-Hans.lproj/Localizable.strings
