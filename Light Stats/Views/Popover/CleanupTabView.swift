@@ -5,6 +5,7 @@
 //  Memory readout + running-app list. Instrument layout.
 //
 
+import AppKit
 import SwiftUI
 
 struct CleanupTabView: View {
@@ -13,6 +14,7 @@ struct CleanupTabView: View {
     @Environment(\.theme) private var theme
     @StateObject private var appManager = AppMemoryManager.shared
     @StateObject private var dragController = CleanupDragController()
+    @ObservedObject private var panelVisibility = SystemMonitor.shared.visibility
     @State private var showForceTerminateAlert = false
     @State private var appToTerminate: RunningApp?
     @State private var terminatingApps: Set<Int32> = []
@@ -86,10 +88,13 @@ struct CleanupTabView: View {
         .alert("cleanup.appNotResponding".localized, isPresented: $showForceTerminateAlert) {
             Button("cleanup.forceQuit".localized, role: .destructive) {
                 if let app = appToTerminate {
+                    appToTerminate = nil
                     forceTerminateApp(app)
                 }
             }
-            Button("cleanup.cancel".localized, role: .cancel) {}
+            Button("cleanup.cancel".localized, role: .cancel) {
+                appToTerminate = nil
+            }
         } message: {
             Text("cleanup.forceQuitMessage".localized)
         }
@@ -98,7 +103,23 @@ struct CleanupTabView: View {
         }
         .onDisappear {
             dragController.cancel()
+            dismissForceTerminateAlert()
             appManager.stopMonitoring()
+        }
+        .onChange(of: panelVisibility.isVisible) { _, isVisible in
+            if !isVisible {
+                dismissForceTerminateAlert()
+            }
+        }
+        .onChange(of: appManager.sampleRevision) { _, _ in
+            syncForceTerminateAlertForLiveTarget()
+        }
+        .onReceive(
+            NSWorkspace.shared.notificationCenter.publisher(
+                for: NSWorkspace.didTerminateApplicationNotification
+            )
+        ) { notification in
+            handleAppTerminatedNotification(notification)
         }
         .onChange(of: appManager.pinnedRunningApps.isEmpty) { _, isEmpty in
             if isEmpty {
@@ -455,9 +476,8 @@ struct CleanupTabView: View {
             await MainActor.run {
                 terminatingApps.remove(app.id)
 
-                if !success && appManager.isProcessAlive(app.id) {
-                    appToTerminate = app
-                    showForceTerminateAlert = true
+                if !success {
+                    presentForceTerminateAlertIfStillRunning(app)
                 }
             }
         }
@@ -491,12 +511,41 @@ struct CleanupTabView: View {
                 }
                 isPinnedBatchTerminating = false
                 if let survivor = result.failedApps.first(where: {
-                    appManager.isProcessAlive($0.id)
+                    appManager.isAppAlive($0)
                 }) {
-                    appToTerminate = survivor
-                    showForceTerminateAlert = true
+                    presentForceTerminateAlertIfStillRunning(survivor)
                 }
             }
+        }
+    }
+}
+
+private extension CleanupTabView {
+    func presentForceTerminateAlertIfStillRunning(_ app: RunningApp) {
+        guard panelVisibility.isVisible, appManager.isAppAlive(app) else { return }
+        appToTerminate = app
+        showForceTerminateAlert = true
+    }
+
+    func dismissForceTerminateAlert() {
+        showForceTerminateAlert = false
+        appToTerminate = nil
+    }
+
+    func syncForceTerminateAlertForLiveTarget() {
+        guard showForceTerminateAlert, let target = appToTerminate else { return }
+        if !appManager.isAppAlive(target) {
+            dismissForceTerminateAlert()
+        }
+    }
+
+    func handleAppTerminatedNotification(_ notification: Notification) {
+        guard showForceTerminateAlert, let target = appToTerminate else { return }
+        let terminated = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        guard terminated?.processIdentifier == target.id || !appManager.isAppAlive(target) else { return }
+        dismissForceTerminateAlert()
+        Task {
+            await appManager.updateRunningApps(forceRefresh: true)
         }
     }
 }

@@ -27,11 +27,19 @@ protocol ProcessServiceProtocol {
     func forceTerminateAppAsync(_ app: AppGroup) async -> Bool
     func terminateAppAsync(_ app: AppGroup) async -> Bool
     func isProcessAlive(_ pid: pid_t) -> Bool
+    func isAppAlive(_ app: AppGroup) -> Bool
 }
 
 extension ProcessServiceProtocol {
     func getTopMemoryProcesses(count: Int) async -> [TopProcessInfo] {
         await getTopMemoryProcesses(count: count, forceRefresh: false)
+    }
+
+    func isAppAlive(_ app: AppGroup) -> Bool {
+        if let identity = app.processIdentities[app.id] {
+            return ProcessIdentityReader.read(app.id) == identity
+        }
+        return isProcessAlive(app.id)
     }
 }
 
@@ -119,9 +127,17 @@ final class ProcessService: ProcessServiceProtocol {
 
     func forceTerminateAppAsync(_ app: AppGroup) async -> Bool {
         guard app.isTerminable, let identity = app.processIdentities[app.id] else { return false }
-        let signaled = forceTerminateApp(app)
-        guard signaled else { return false }
-        return await ProcessTerminationPolicy.waitForExit(identity: identity)
+        guard let verified = verifiedMainIdentity(app) else {
+            _ = terminateChildrenWithForce(app)
+            let current = ProcessIdentityReader.read(identity.pid)
+            return current == nil || current != identity
+        }
+        guard ProcessSignalGuard.send(SIGKILL, to: verified) else {
+            let current = ProcessIdentityReader.read(identity.pid)
+            return current == nil || current != identity
+        }
+        _ = terminateChildrenWithForce(app)
+        return await ProcessTerminationPolicy.waitForExit(identity: verified)
     }
 
     private func verifiedMainIdentity(_ app: AppGroup) -> ProcessIdentity? {
@@ -157,11 +173,19 @@ final class ProcessService: ProcessServiceProtocol {
     func forceTerminateApp(_ app: AppGroup) -> Bool {
         guard let identity = verifiedMainIdentity(app),
               ProcessSignalGuard.send(SIGKILL, to: identity) else { return false }
+        return terminateChildrenWithForce(app)
+    }
+
+    @discardableResult
+    private func terminateChildrenWithForce(_ app: AppGroup) -> Bool {
         var allSucceeded = true
         for pid in app.terminablePids where pid != app.id {
-            guard isProcessAlive(pid) else { continue }
-            guard let child = app.processIdentities[pid], ProcessSignalGuard.send(SIGKILL, to: child) else {
-                allSucceeded = false
+            guard isProcessAlive(pid), let child = app.processIdentities[pid] else { continue }
+            guard ProcessSignalGuard.send(SIGKILL, to: child) else {
+                // 子进程在发信号前已自行退出不算失败，只有同一身份仍存活才记失败。
+                if ProcessIdentityReader.read(pid) == child {
+                    allSucceeded = false
+                }
                 continue
             }
         }

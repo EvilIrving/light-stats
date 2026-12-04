@@ -273,7 +273,7 @@ final class AppMemoryManager: ObservableObject {
             success: success,
             durationMilliseconds: Int(Date().timeIntervalSince(startedAt) * 1_000)
         )
-        if success && refresh {
+        if (success || !isAppAlive(app)) && refresh {
             await updateRunningApps(forceRefresh: true)
         }
         return success
@@ -403,6 +403,11 @@ final class AppMemoryManager: ObservableObject {
     /// Check if a process is still running
     func isProcessAlive(_ pid: pid_t) -> Bool {
         processService.isProcessAlive(pid)
+    }
+
+    /// Check if the sampled app group's main process (same identity, not a reused PID) is still running.
+    func isAppAlive(_ app: AppGroup) -> Bool {
+        processService.isAppAlive(app)
     }
 
     /// Every sampled member of an app group, the owning process first.

@@ -40,7 +40,7 @@ nonisolated enum ProcessIdentityReader {
     }
 
     static func read(_ pid: pid_t) -> ProcessIdentity? {
-        guard let info = bsdInfo(for: pid) else { return nil }
+        guard let info = bsdInfo(for: pid), info.pbi_status != UInt32(SZOMB) else { return nil }
         return identity(pid: pid, info: info)
     }
 }

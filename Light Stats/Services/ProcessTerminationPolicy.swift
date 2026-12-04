@@ -18,7 +18,10 @@ nonisolated enum ProcessTerminationPolicy {
         case failedToRequest
     }
 
-    static let gracefulTimeout: TimeInterval = 2.0
+    // Electron / Chromium 多进程应用（如飞书、Chrome、VS Code）收到 Quit AppleEvent 后
+    // 会先返回 NSTerminateCancel 再异步清理通知和子进程，内存吃紧时正常退出常见耗时 2–4 秒。
+    // 轮询间隔为 50ms，快速退出的应用仍会在退出后立即返回，不会空等超时。
+    static let gracefulTimeout: TimeInterval = 5.0
     static let pollInterval: TimeInterval = 0.05
     static let childGracefulTimeout: TimeInterval = 0.4
     static let forceQuitReapTimeout: TimeInterval = 0.3

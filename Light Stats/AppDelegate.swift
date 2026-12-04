@@ -15,7 +15,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     private var statusItem: NSStatusItem?
     // 菜单栏窗口控制图标及其菜单见 AppDelegate+WindowMenu.swift。
     var windowControlsStatusItem: NSStatusItem?
-    var panel: NSPanel?
+    var panel: KeyablePanel?
+    private var isDismissingPanel = false
     private var aboutWindow: NSWindow?
     var cancellables = Set<AnyCancellable>()
     var inputSuppressionReasons: Set<String> = []
@@ -272,7 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         // 失去 key 焦点（点击外部 / 切换到别的菜单栏图标）时自动关闭，
         // 复刻 NSPopover .transient 行为，无需再次点击图标手动隐藏。
         panel.onResignKey = { [weak self] in
-            guard let self, self.panel?.isVisible == true else { return }
+            guard let self, self.shouldDismissPanelOnResignKey() else { return }
             self.dismissPanel(reason: .resignKey)
         }
 
@@ -367,9 +368,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// 统一关闭面板：隐藏、同步状态、停止采集、移除外部点击监听。
     private func dismissPanel(reason: PanelDismissReason) {
-        guard panel?.isVisible == true else { return }
+        guard let panel, panel.isVisible, !isDismissingPanel else { return }
+        isDismissingPanel = true
+        defer { isDismissingPanel = false }
         recordPanelClosed(reason: reason)
-        panel?.orderOut(nil)
+        panel.endAttachedSheets()
+        panel.orderOut(nil)
         if reason.isAutomatic { panelAutoClosedAt = Date() }
         monitor.setPopoverVisible(false)
         displayControlManager.setPanelVisible(false)
@@ -397,9 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     private func handleLocalMouseDown(_ event: NSEvent) {
-        guard let panel, panel.isVisible else { return }
-        if event.window === panel { return }
-        if event.window === statusItem?.button?.window { return }
+        guard shouldDismissPanelOnLocalMouseDown(in: event.window) else { return }
         lastGlobalMouseDownAt = Date()
         dismissPanel(reason: .localMouseDown)
     }
@@ -520,7 +522,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         panelAnchor = source == "hotkey" ? .pointer : .statusItem
         AIUsageMonitor.shared.refreshIfStale()
         monitor.setPopoverVisible(true)
-        panel.makeKeyAndOrderFront(nil)
+        if let sheet = panel.attachedSheet {
+            panel.orderFront(nil)
+            sheet.makeKeyAndOrderFront(nil)
+        } else {
+            panel.makeKeyAndOrderFront(nil)
+        }
         NSApp.activate(ignoringOtherApps: true)
         displayControlManager.setPanelVisible(true)
         // 面板一打开即预热进程内存扫描，用户从 Overview 切到 Cleanup 时数据已就绪。
@@ -533,6 +540,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 extension AppDelegate {
     func closePanel() {
         dismissPanel(reason: .externalRequest)
+    }
+
+    /// 面板附着了自家 sheet（例如强退确认弹窗）时，焦点交给 sheet 不算离开面板。
+    func shouldDismissPanelOnResignKey(keyWindow: NSWindow? = NSApp.keyWindow) -> Bool {
+        guard let panel, panel.isVisible, !isDismissingPanel else { return false }
+        if panel.hasAttachedSheet || panel.ownsWindow(keyWindow) {
+            return false
+        }
+        return true
+    }
+
+    /// 落在面板本身、面板附着的 sheet / 子窗口或菜单栏图标上的本地点击，都不应关闭面板。
+    func shouldDismissPanelOnLocalMouseDown(in window: NSWindow?) -> Bool {
+        guard let panel, panel.isVisible, !isDismissingPanel else { return false }
+        if panel.ownsWindow(window) { return false }
+        if window === statusItem?.button?.window { return false }
+        return true
     }
 
     // MARK: - Scroll Direction

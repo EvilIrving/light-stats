@@ -3,6 +3,7 @@
 //  Light Stats Tests
 //
 
+import AppKit
 import Darwin
 import XCTest
 @testable import Light_Stats
@@ -163,6 +164,75 @@ final class ProcessTerminationPolicyTests: XCTestCase {
         )
         XCTAssertTrue(stoppedOnReuse)
         XCTAssertEqual(reusedSignals, [SIGTERM], "子进程 PID 被复用后不得继续发送 SIGKILL")
+    }
+
+    func testGracefulTimeoutCoversSlowElectronShutdowns() {
+        XCTAssertGreaterThanOrEqual(
+            ProcessTerminationPolicy.gracefulTimeout,
+            5.0,
+            "多进程 Electron 应用在内存吃紧时正常退出常见超过 2 秒，超时窗口过短会误报未响应"
+        )
+    }
+
+    func testForceTerminateAppAsyncSucceedsEvenWhenChildAlreadyExited() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        process.arguments = ["30"]
+        try process.run()
+        let pid = process.processIdentifier
+        defer {
+            if process.isRunning {
+                kill(pid, SIGKILL)
+                process.waitUntilExit()
+            }
+        }
+
+        guard let mainIdentity = ProcessIdentityReader.read(pid) else {
+            XCTFail("应能读取刚启动子进程的 ProcessIdentity")
+            return
+        }
+        let deadChildIdentity = ProcessIdentity(pid: 999_991, startSeconds: 1, startMicroseconds: 1)
+        let app = AppGroup(
+            id: pid,
+            name: "SleepProbe",
+            icon: NSImage(),
+            totalMemoryBytes: 0,
+            processCount: 2,
+            allPids: [pid, deadChildIdentity.pid],
+            terminablePids: [pid, deadChildIdentity.pid],
+            isTerminable: true,
+            bundleIdentifier: nil,
+            bundlePath: nil,
+            execPath: "/bin/sleep",
+            processIdentities: [
+                pid: mainIdentity,
+                deadChildIdentity.pid: deadChildIdentity
+            ]
+        )
+
+        let success = await ProcessService.shared.forceTerminateAppAsync(app)
+        process.waitUntilExit()
+
+        XCTAssertTrue(success, "主进程强杀成功时，已提前退出的子进程不应把结果拉成失败")
+        XCTAssertNil(ProcessIdentityReader.read(pid))
+    }
+
+    func testProcessIdentityReaderTreatsZombieProcessAsExited() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        try process.run()
+        let pid = process.processIdentifier
+        defer {
+            process.waitUntilExit()
+        }
+
+        // `/usr/bin/true` 立刻退出；在 waitUntilExit 回收前内核仍保留僵尸表项（SZOMB），
+        // ProcessIdentityReader.read 必须将其视为已退出，不能拖满退出轮询超时。
+        let deadline = Date().addingTimeInterval(2.0)
+        while ProcessIdentityReader.read(pid) != nil && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        XCTAssertNil(ProcessIdentityReader.read(pid))
     }
 
     func testProcessSamplerForceRefreshReturnsLiveSample() async {
