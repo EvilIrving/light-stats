@@ -142,6 +142,10 @@ final class ScrollDirectionService: ScrollReversing {
         return running
     }
 
+    deinit {
+        stop()
+    }
+
     func checkPermission(promptIfNeeded: Bool) -> Bool {
         AccessibilityPermission.isTrusted(prompt: promptIfNeeded)
     }
@@ -186,6 +190,10 @@ final class ScrollDirectionService: ScrollReversing {
         }
         stateLock.unlock()
 
+        if thread == nil, let (tap, _) = initialSession {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         registerForWakeNotifications()
         thread?.start()
         return true
@@ -202,6 +210,7 @@ final class ScrollDirectionService: ScrollReversing {
         // 唤醒并停止当前 tap session；线程完成清理后退出，或在快速重新开启时重建 tap。
         if let loop {
             CFRunLoopStop(loop)
+            CFRunLoopWakeUp(loop)
         }
     }
 
@@ -245,6 +254,10 @@ final class ScrollDirectionService: ScrollReversing {
             }
             runTapSession(tap: tap, source: source)
         }
+        if let (tap, _) = pendingSession {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         logger.info("Scroll direction service stopped")
     }
 
@@ -274,6 +287,7 @@ final class ScrollDirectionService: ScrollReversing {
 
         CFRunLoopRemoveSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: false)
+        CFMachPortInvalidate(tap)
         eventTap = nil
         runLoopSource = nil
         setRunLoop(nil)
@@ -302,6 +316,8 @@ final class ScrollDirectionService: ScrollReversing {
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             logger.error("Failed to create run loop source for scroll event tap")
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             return nil
         }
         return (tap, source)
@@ -341,7 +357,7 @@ final class ScrollDirectionService: ScrollReversing {
     }
 
     private func reEnableTapIfNeeded() {
-        guard let eventTap, !CGEvent.tapIsEnabled(tap: eventTap) else { return }
+        guard isRunning, let eventTap, !CGEvent.tapIsEnabled(tap: eventTap) else { return }
         CGEvent.tapEnable(tap: eventTap, enable: true)
         if !CGEvent.tapIsEnabled(tap: eventTap) {
             // standby 可能直接使 port 失效；结束当前 session，由 runTapLoop 重新创建。
@@ -371,8 +387,9 @@ final class ScrollDirectionService: ScrollReversing {
     /// 事件始终处理；连续事件（触控板/Magic Mouse）仅在 includeTrackpad 开启时处理。
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            EventTapDiagnostics.recordDisabled(tap: "scrollDirection", type: type)
+            guard isRunning else { return Unmanaged.passUnretained(event) }
             reEnableTapIfNeeded()
+            EventTapDiagnostics.recordDisabled(tap: "scrollDirection", type: type)
             return Unmanaged.passUnretained(event)
         }
         guard type == .scrollWheel else { return Unmanaged.passUnretained(event) }

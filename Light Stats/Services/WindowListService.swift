@@ -20,6 +20,30 @@ import OSLog
 nonisolated enum WindowListService {
 
     private static let logger = AppLogger(category: "WindowList")
+    private static let applicationTimeout: Float = 0.08
+    private static let windowEnumTimeout: Float = 0.06
+    private static let actionTimeout: Float = 0.08
+
+    private struct BatchedWindowAttributes {
+        var isMinimized: Bool
+        var title: String
+        var isFullScreen: Bool?
+        var role: String?
+        var subrole: String?
+        var frame: CGRect?
+        var windowNumber: CGWindowID?
+    }
+
+    private static let batchedAttributeNames: [String] = [
+        kAXMinimizedAttribute,
+        kAXTitleAttribute,
+        "AXFullScreen",
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXPositionAttribute,
+        kAXSizeAttribute,
+        "AXWindowNumber"
+    ]
 
     /// Windows of `processID`, in the order the preview surfaces show them: on-screen first, then
     /// top-to-bottom, left-to-right.
@@ -30,9 +54,10 @@ nonisolated enum WindowListService {
     static func windows(
         forApplication processID: pid_t,
         userExclusions: Set<String>,
-        serverWindows: [WindowServerInventory.Entry]? = nil
+        serverWindows: [WindowServerInventory.Entry]? = nil,
+        priority: AXCommandQueue.Priority = .interactive
     ) -> [WindowPreviewItem] {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(priority: priority, label: "windowList.enumerate") {
             windowsOnQueue(forApplication: processID, userExclusions: userExclusions, serverWindows: serverWindows)
         }
     }
@@ -43,47 +68,48 @@ nonisolated enum WindowListService {
         serverWindows: [WindowServerInventory.Entry]?
     ) -> [WindowPreviewItem] {
         let application = AXUIElementCreateApplication(processID)
+        AXUIElementSetMessagingTimeout(application, applicationTimeout)
         let elements = AXElementReader.elements(kAXWindowsAttribute, from: application)
         guard !elements.isEmpty else { return [] }
 
         let running = NSRunningApplication(processIdentifier: processID)
         let bundleIdentifier = running?.bundleIdentifier
+        let executableName = running?.executableURL?.lastPathComponent
         let appName = running?.localizedName ?? ""
         // One WindowServer snapshot for the whole app, not one per window.
         let entries = serverWindows ?? WindowServerInventory.windows(of: processID)
 
         var items: [WindowPreviewItem] = []
         for element in elements {
-            let isMinimized: Bool = AXElementReader.attribute(kAXMinimizedAttribute, from: element) ?? false
-            let title: String = AXElementReader.attribute(kAXTitleAttribute, from: element) ?? ""
-            let isFullScreen: Bool? = AXElementReader.attribute("AXFullScreen", from: element)
+            AXUIElementSetMessagingTimeout(element, windowEnumTimeout)
+            let attributes = readWindowAttributes(of: element)
 
             let candidate = SnapWindowCandidate(
-                role: AXElementReader.attribute(kAXRoleAttribute, from: element),
-                subrole: AXElementReader.attribute(kAXSubroleAttribute, from: element),
-                title: title,
+                role: attributes.role,
+                subrole: attributes.subrole,
+                title: attributes.title,
                 bundleIdentifier: bundleIdentifier,
-                executableName: running?.executableURL?.lastPathComponent,
-                frame: WindowFrameResolver.frame(of: element)?.frame,
-                isMinimized: isMinimized,
-                isFullScreen: isFullScreen == true
+                executableName: executableName,
+                frame: attributes.frame,
+                isMinimized: attributes.isMinimized,
+                isFullScreen: attributes.isFullScreen == true
             )
             guard SnapWindowEligibility.isPreviewable(candidate, userExclusions: userExclusions) else {
                 continue
             }
 
             let windowID = resolveWindowID(
-                element: element,
-                title: title,
+                directWindowID: attributes.windowNumber,
+                title: attributes.title,
                 frame: candidate.frame,
                 serverWindows: entries
             )
             items.append(
                 WindowPreviewItem(
                     id: WindowPreviewItem.identifier(processID: processID, windowID: windowID, element: element),
-                    title: title.isEmpty ? (bundleIdentifier ?? "window.list.untitled".localized) : title,
-                    isMinimized: isMinimized,
-                    isOnScreen: !isMinimized,
+                    title: attributes.title.isEmpty ? (bundleIdentifier ?? "window.list.untitled".localized) : attributes.title,
+                    isMinimized: attributes.isMinimized,
+                    isOnScreen: !attributes.isMinimized,
                     frame: candidate.frame,
                     element: element,
                     processID: processID,
@@ -97,6 +123,78 @@ nonisolated enum WindowListService {
         return items.sorted(by: ordering)
     }
 
+    private static func readWindowAttributes(of element: AXUIElement) -> BatchedWindowAttributes {
+        var rawValues: CFArray?
+        let status = AXUIElementCopyMultipleAttributeValues(
+            element,
+            batchedAttributeNames as CFArray,
+            [],
+            &rawValues
+        )
+        guard status == .success,
+              let values = rawValues as? [AnyObject],
+              values.count == batchedAttributeNames.count else {
+            return readWindowAttributesIndividually(of: element)
+        }
+
+        let isMinimized = (values[0] as? Bool) ?? false
+        let title = (values[1] as? String) ?? ""
+        let isFullScreen = values[2] as? Bool
+        let role = values[3] as? String
+        let subrole = values[4] as? String
+
+        let directFrame: CGRect?
+        if let origin = cgPoint(from: values[5]), let size = cgSize(from: values[6]) {
+            directFrame = CGRect(origin: origin, size: size)
+        } else {
+            directFrame = nil
+        }
+
+        let windowNumber = (values[7] as? Int).flatMap { $0 > 0 ? CGWindowID($0) : nil }
+        let frame = directFrame ?? WindowFrameResolver.frame(of: element, title: title.isEmpty ? nil : title)?.frame
+
+        return BatchedWindowAttributes(
+            isMinimized: isMinimized,
+            title: title,
+            isFullScreen: isFullScreen,
+            role: role,
+            subrole: subrole,
+            frame: frame,
+            windowNumber: windowNumber
+        )
+    }
+
+    private static func readWindowAttributesIndividually(of element: AXUIElement) -> BatchedWindowAttributes {
+        let isMinimized: Bool = AXElementReader.attribute(kAXMinimizedAttribute, from: element) ?? false
+        let title: String = AXElementReader.attribute(kAXTitleAttribute, from: element) ?? ""
+        let isFullScreen: Bool? = AXElementReader.attribute("AXFullScreen", from: element)
+        return BatchedWindowAttributes(
+            isMinimized: isMinimized,
+            title: title,
+            isFullScreen: isFullScreen,
+            role: AXElementReader.attribute(kAXRoleAttribute, from: element),
+            subrole: AXElementReader.attribute(kAXSubroleAttribute, from: element),
+            frame: WindowFrameResolver.frame(of: element)?.frame,
+            windowNumber: WindowFrameResolver.windowNumber(of: element)
+        )
+    }
+
+    private static func cgPoint(from raw: AnyObject) -> CGPoint? {
+        guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeBitCast(raw, to: AXValue.self)
+        guard AXValueGetType(axValue) == .cgPoint else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue(axValue, .cgPoint, &point) ? point : nil
+    }
+
+    private static func cgSize(from raw: AnyObject) -> CGSize? {
+        guard CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
+        let axValue = unsafeBitCast(raw, to: AXValue.self)
+        guard AXValueGetType(axValue) == .cgSize else { return nil }
+        var size = CGSize.zero
+        return AXValueGetValue(axValue, .cgSize, &size) ? size : nil
+    }
+
     // MARK: - Window identity
 
     /// The window's `CGWindowID`, or `nil` when it cannot be established.
@@ -105,12 +203,12 @@ nonisolated enum WindowListService {
     /// geometry-and-title match against the WindowServer's own list. Returning `nil` is fine and
     /// expected: the window still appears, it just appears without a thumbnail.
     private static func resolveWindowID(
-        element: AXUIElement,
+        directWindowID: CGWindowID?,
         title: String,
         frame: CGRect?,
         serverWindows: [WindowServerInventory.Entry]
     ) -> CGWindowID? {
-        if let direct = WindowFrameResolver.windowNumber(of: element) {
+        if let direct = directWindowID {
             return direct
         }
         guard !serverWindows.isEmpty else { return nil }
@@ -182,7 +280,7 @@ nonisolated enum WindowListService {
     /// be activated, or the raise happens behind whatever the user is actually looking at.
     @discardableResult
     static func focus(_ item: WindowPreviewItem) -> Bool {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(label: "windowList.focus") {
             guard let resolved = resolved(item) else { return false }
             return focusOnQueue(resolved)
         }
@@ -199,6 +297,7 @@ nonisolated enum WindowListService {
     /// 4. `AXMain`/`AXRaise`, which put the window on top of its own application's stack;
     /// 5. the Space the user left gets its front process back, or it comes back showing our window.
     private static func focusOnQueue(_ item: WindowPreviewItem) -> Bool {
+        AXUIElementSetMessagingTimeout(item.element, actionTimeout)
         if item.isMinimized {
             _ = AXUIElementSetAttributeValue(item.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
         }
@@ -265,16 +364,18 @@ nonisolated enum WindowListService {
 
     @discardableResult
     static func minimize(_ item: WindowPreviewItem) -> Bool {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(label: "windowList.minimize") {
             guard let item = resolved(item) else { return false }
+            AXUIElementSetMessagingTimeout(item.element, actionTimeout)
             return AXUIElementSetAttributeValue(item.element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
         }
     }
 
     @discardableResult
     static func deminimize(_ item: WindowPreviewItem) -> Bool {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(label: "windowList.deminimize") {
             guard let item = resolved(item) else { return false }
+            AXUIElementSetMessagingTimeout(item.element, actionTimeout)
             return AXUIElementSetAttributeValue(item.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
         }
     }
@@ -282,7 +383,7 @@ nonisolated enum WindowListService {
     /// Un-minimizes if needed, then focuses. What every preview surface does on a click.
     @discardableResult
     static func reveal(_ item: WindowPreviewItem) -> Bool {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(label: "windowList.reveal") {
             guard let resolved = resolved(item) else {
                 return revealUnresolved(item)
             }
@@ -353,6 +454,7 @@ nonisolated enum WindowListService {
     /// A tab bar is chrome, so it sits within a couple of levels of its window, and content
     /// containers are never descended into.
     private static func tabButtons(in application: AXUIElement) -> [TabButton] {
+        AXUIElementSetMessagingTimeout(application, actionTimeout)
         var buttons: [TabButton] = []
         var visited = 0
         for window in AXElementReader.elements(kAXWindowsAttribute, from: application) {
@@ -360,6 +462,7 @@ nonisolated enum WindowListService {
             while !queue.isEmpty, visited < 240 {
                 let (element, depth) = queue.removeFirst()
                 visited += 1
+                AXUIElementSetMessagingTimeout(element, actionTimeout)
                 let role: String? = AXElementReader.attribute(kAXRoleAttribute, from: element)
                 let subrole: String? = AXElementReader.attribute(kAXSubroleAttribute, from: element)
                 if subrole == "AXTabButton" {
@@ -386,7 +489,7 @@ nonisolated enum WindowListService {
 
     @discardableResult
     static func close(_ item: WindowPreviewItem) -> Bool {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(label: "windowList.close") {
             guard let item = resolved(item) else { return false }
             return close(element: item.element)
         }
@@ -394,12 +497,15 @@ nonisolated enum WindowListService {
 
     @discardableResult
     static func close(element: AXUIElement) -> Bool {
-        AXCommandQueue.shared.sync { closeOnQueue(element) }
+        AXCommandQueue.shared.sync(label: "windowList.close") { closeOnQueue(element) }
     }
 
     private static func closeOnQueue(_ element: AXUIElement) -> Bool {
-        if let button: AXUIElement = AXElementReader.attribute(kAXCloseButtonAttribute, from: element),
-           AXUIElementPerformAction(button, kAXPressAction as CFString) == .success { return true }
+        AXUIElementSetMessagingTimeout(element, actionTimeout)
+        if let button: AXUIElement = AXElementReader.attribute(kAXCloseButtonAttribute, from: element) {
+            AXUIElementSetMessagingTimeout(button, actionTimeout)
+            if AXUIElementPerformAction(button, kAXPressAction as CFString) == .success { return true }
+        }
         // `AXClose` has no constant in the public headers and is not implemented by every app, so
         // it is spelled out and treated as the optimistic path. The close *button* is the reliable
         // fallback, and reaching for it is what makes this work on Electron windows.
@@ -407,6 +513,7 @@ nonisolated enum WindowListService {
             return true
         }
         for child in AXElementReader.elements(kAXChildrenAttribute, from: element) {
+            AXUIElementSetMessagingTimeout(child, actionTimeout)
             let subrole: String? = AXElementReader.attribute(kAXSubroleAttribute, from: child)
             if subrole == "AXCloseButton" {
                 return AXUIElementPerformAction(child, kAXPressAction as CFString) == .success

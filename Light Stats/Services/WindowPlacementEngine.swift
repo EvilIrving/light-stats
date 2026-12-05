@@ -90,18 +90,13 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     }
 
     private let logger = AppLogger(category: "WindowPlacement")
+    private static let messagingTimeout: Float = 0.2
 
-    /// Runs the whole placement on the shared AX queue.
+    /// Places a window while acquiring `AXCommandQueue` only around short AX reads and writes.
     ///
-    /// Reading the window, deciding the frame, and writing it have to happen without a drag sample
-    /// cutting in between — otherwise the frame read that decides a snap can be the frame from
-    /// halfway through a previous write. `AXCommandQueue` is the same queue the drag pipeline reads
-    /// on, so one lock orders both.
+    /// Running the settle pauses off `AXCommandQueue` lets interactive drags, hotkeys, and focus
+    /// commands proceed without stalling behind a 90–540 ms animation wait.
     func place(_ request: Request) -> Outcome {
-        AXCommandQueue.shared.sync { placeOnQueue(request) }
-    }
-
-    private func placeOnQueue(_ request: Request) -> Outcome {
         switch request.target {
         case .action(.restore):
             // Restore needs the window's history, which the orchestrator owns.
@@ -158,13 +153,17 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     // MARK: - Region placement
 
     private func placeInRegion(_ request: Request) -> Outcome {
-        var current = WindowFrameResolver.frame(of: request.window)?.frame
-        if current == nil {
+        let current = AXCommandQueue.shared.sync(label: "place.read") { () -> CGRect? in
+            AXUIElementSetMessagingTimeout(request.window, Self.messagingTimeout)
+            if let frame = WindowFrameResolver.frame(of: request.window)?.frame {
+                return frame
+            }
             // Electron and Java apps expose almost nothing until this flag is set, and it is a
             // property of the target application — so it is applied lazily, on the first window
             // that would otherwise be unreadable, and then retried once.
             WindowFrameResolver.enableEnhancedUserInterface(for: request.processID)
-            current = WindowFrameResolver.frame(of: request.window)?.frame
+            AXUIElementSetMessagingTimeout(request.window, Self.messagingTimeout)
+            return WindowFrameResolver.frame(of: request.window)?.frame
         }
         guard let current else {
             return .refused(reason: "noFrame")
@@ -190,12 +189,18 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
             return .refused(reason: "setFrame")
         }
         if !WindowSnapGeometry.framesApproximatelyEqual(achieved, targetFrame) {
-            let adjusted = WindowPlacementAdjustment.frame(
-                target: targetFrame, acceptedSize: achieved.size, screen: screen.visibleFrame,
-                isResizable: AXElementReader.isSettable(kAXSizeAttribute, of: request.window)
-            )
-            if setPosition(adjusted.origin, for: request.window),
-               let confirmed = WindowFrameResolver.frameFromAttributes(of: request.window) {
+            let confirmed = AXCommandQueue.shared.sync(label: "place.adjust") { () -> CGRect? in
+                AXUIElementSetMessagingTimeout(request.window, Self.messagingTimeout)
+                let adjusted = WindowPlacementAdjustment.frame(
+                    target: targetFrame,
+                    acceptedSize: achieved.size,
+                    screen: screen.visibleFrame,
+                    isResizable: AXElementReader.isSettable(kAXSizeAttribute, of: request.window)
+                )
+                guard setPosition(adjusted.origin, for: request.window) else { return nil }
+                return WindowFrameResolver.frameFromAttributes(of: request.window)
+            }
+            if let confirmed {
                 achieved = confirmed
             }
         }
@@ -212,15 +217,22 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     // MARK: - Minimize
 
     private func minimize(_ window: AXUIElement) -> Outcome {
-        let minimized = kCFBooleanTrue as CFTypeRef
-        let result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, minimized)
-        return result == .success ? .placed(frame: .zero, path: "minimize") : .refused(reason: "minimize")
+        AXCommandQueue.shared.sync(label: "place.minimize") {
+            AXUIElementSetMessagingTimeout(window, Self.messagingTimeout)
+            let minimized = kCFBooleanTrue as CFTypeRef
+            let result = AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, minimized)
+            return result == .success ? .placed(frame: .zero, path: "minimize") : .refused(reason: "minimize")
+        }
     }
 
     // MARK: - Display moves
 
     private func moveToAdjacentDisplay(_ request: Request, direction: Int) -> Outcome {
-        guard let current = WindowFrameResolver.frame(of: request.window)?.frame else {
+        let current = AXCommandQueue.shared.sync(label: "place.displayRead") { () -> CGRect? in
+            AXUIElementSetMessagingTimeout(request.window, Self.messagingTimeout)
+            return WindowFrameResolver.frame(of: request.window)?.frame
+        }
+        guard let current else {
             return .refused(reason: "noFrame")
         }
         let screens = ScreenGeometryProvider.cachedScreens()
@@ -251,14 +263,34 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
 
     // MARK: - Frame writes
 
+    private struct InitialWriteResult {
+        var resizable: Bool
+        var movable: Bool
+        var enhancedUIWasEnabled: Bool
+        var achieved: CGRect?
+        var settled: Bool
+    }
+
+    private struct VerifyState {
+        var achieved: CGRect?
+        var lastSettled: CGRect?
+        var needsEnhancedUIRestore: Bool
+    }
+
+    private enum VerifyStep {
+        case finished(CGRect?)
+        case retry
+    }
+
     /// How many times a frame is re-asserted before whatever the window will take is accepted.
     private static let writeAttempts = 6
-    /// Pause before reading the frame back, and between attempts.
+    /// Pause between verify/re-assert attempts when a window did not settle immediately.
     ///
     /// Apps animate their own resize, so a reading taken immediately after the write can still be a
     /// frame in flight. Measured on Grok Bot with the enhanced-UI flag already suspended, the window
     /// still converged over a few attempts (1345 → 1618 → 1656 → 1662 points of height), so the loop
-    /// needs room; a window that takes the write straight away pays one pause and stops.
+    /// needs room; a window that takes the write straight away returns on the immediate readback
+    /// with zero sleep.
     private static let settleMicros: useconds_t = 90_000
 
     /// Writes a frame and reports what the window actually ended up with.
@@ -278,39 +310,131 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     /// adjustment for the same reason and restores it afterwards.
     @discardableResult
     func apply(_ frame: CGRect, to window: AXUIElement) -> CGRect? {
-        AXCommandQueue.shared.sync { applyOnQueue(frame, to: window) }
-    }
+        guard let initial = performInitialWrite(frame, to: window) else {
+            return nil
+        }
+        if initial.settled {
+            return initial.achieved
+        }
 
-    private func applyOnQueue(_ frame: CGRect, to window: AXUIElement) -> CGRect? {
-        let resizable = AXElementReader.isSettable(kAXSizeAttribute, of: window)
-        let movable = AXElementReader.isSettable(kAXPositionAttribute, of: window)
-        guard resizable || movable else { return nil }
-
-        let enhancedUI = suspendEnhancedUserInterface(for: window)
-        defer { restoreEnhancedUserInterface(enhancedUI, for: window) }
-
-        var achieved: CGRect?
-        for _ in 0..<Self.writeAttempts {
-            if resizable { _ = setSize(frame.size, for: window) }
-            if movable { _ = setPosition(frame.origin, for: window) }
-            if resizable { _ = setSize(frame.size, for: window) }
-
-            // Some apps animate their own resize, so a reading taken right after the write can still
-            // be a frame in flight. The pause only costs anything when the first attempt did not
-            // land; a window that takes the write straight away is done here.
-            usleep(Self.settleMicros)
-            let previous = achieved
-            achieved = WindowFrameResolver.frameFromAttributes(of: window)
-            guard let achieved else { continue }
-            if WindowSnapGeometry.framesApproximatelyEqual(achieved, frame) { return achieved }
-            // Two readings in a row that agree with each other but not with the target mean the
-            // window has settled somewhere else — it clamps its own size — and re-asserting the same
-            // frame cannot move it.
-            if let previous, WindowSnapGeometry.framesApproximatelyEqual(previous, achieved, tolerance: 1) {
-                return achieved
+        var state = VerifyState(
+            achieved: initial.achieved,
+            lastSettled: nil,
+            needsEnhancedUIRestore: initial.enhancedUIWasEnabled
+        )
+        defer {
+            if state.needsEnhancedUIRestore {
+                AXCommandQueue.shared.sync(label: "place.restoreUI") {
+                    restoreEnhancedUserInterface(true, for: window)
+                }
             }
         }
-        return achieved
+
+        for attempt in 1...Self.writeAttempts {
+            // Release AXCommandQueue during the animation settle pause whenever the caller is off
+            // the queue (the normal placement-worker path); if a caller is already on the queue,
+            // re-entrant `sync` still keeps the loop safe without deadlocking.
+            usleep(Self.settleMicros)
+
+            let step = performVerifyStep(
+                frame: frame,
+                window: window,
+                initial: initial,
+                isFinalAttempt: attempt == Self.writeAttempts,
+                state: &state
+            )
+            if case .finished(let finalFrame) = step {
+                return finalFrame
+            }
+        }
+
+        return state.achieved
+    }
+
+    private func performInitialWrite(_ frame: CGRect, to window: AXUIElement) -> InitialWriteResult? {
+        AXCommandQueue.shared.sync(label: "place.write") {
+            AXUIElementSetMessagingTimeout(window, Self.messagingTimeout)
+            let resizable = AXElementReader.isSettable(kAXSizeAttribute, of: window)
+            let movable = AXElementReader.isSettable(kAXPositionAttribute, of: window)
+            guard resizable || movable else { return nil }
+
+            let enhancedUIWasEnabled = suspendEnhancedUserInterface(for: window) == true
+            writeFrame(frame, to: window, resizable: resizable, movable: movable)
+
+            let immediate = WindowFrameResolver.frameFromAttributes(of: window)
+            if let immediate, WindowSnapGeometry.framesApproximatelyEqual(immediate, frame) {
+                if enhancedUIWasEnabled {
+                    restoreEnhancedUserInterface(true, for: window)
+                }
+                return InitialWriteResult(
+                    resizable: resizable,
+                    movable: movable,
+                    enhancedUIWasEnabled: false,
+                    achieved: immediate,
+                    settled: true
+                )
+            }
+            return InitialWriteResult(
+                resizable: resizable,
+                movable: movable,
+                enhancedUIWasEnabled: enhancedUIWasEnabled,
+                achieved: immediate,
+                settled: false
+            )
+        }
+    }
+
+    private func performVerifyStep(
+        frame: CGRect,
+        window: AXUIElement,
+        initial: InitialWriteResult,
+        isFinalAttempt: Bool,
+        state: inout VerifyState
+    ) -> VerifyStep {
+        AXCommandQueue.shared.sync(label: "place.verify") {
+            AXUIElementSetMessagingTimeout(window, Self.messagingTimeout)
+            func finish(_ finalFrame: CGRect?) -> VerifyStep {
+                if state.needsEnhancedUIRestore {
+                    restoreEnhancedUserInterface(true, for: window)
+                    state.needsEnhancedUIRestore = false
+                }
+                return .finished(finalFrame)
+            }
+
+            let previous = state.lastSettled
+            if let current = WindowFrameResolver.frameFromAttributes(of: window) {
+                state.achieved = current
+                if WindowSnapGeometry.framesApproximatelyEqual(current, frame) {
+                    return finish(current)
+                }
+                // Two post-settle readings in a row that agree with each other but not with the
+                // target mean the window has settled somewhere else — it clamps its own size —
+                // and re-asserting the same frame cannot move it.
+                if let previous, WindowSnapGeometry.framesApproximatelyEqual(previous, current, tolerance: 1) {
+                    return finish(current)
+                }
+                state.lastSettled = current
+            }
+
+            if isFinalAttempt {
+                return finish(state.achieved)
+            }
+
+            writeFrame(frame, to: window, resizable: initial.resizable, movable: initial.movable)
+            if let postWrite = WindowFrameResolver.frameFromAttributes(of: window) {
+                state.achieved = postWrite
+                if WindowSnapGeometry.framesApproximatelyEqual(postWrite, frame) {
+                    return finish(postWrite)
+                }
+            }
+            return .retry
+        }
+    }
+
+    private func writeFrame(_ frame: CGRect, to window: AXUIElement, resizable: Bool, movable: Bool) {
+        if resizable { _ = setSize(frame.size, for: window) }
+        if movable { _ = setPosition(frame.origin, for: window) }
+        if resizable { _ = setSize(frame.size, for: window) }
     }
 
     private static let enhancedUserInterfaceAttribute = "AXEnhancedUserInterface"
@@ -320,7 +444,7 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     private func suspendEnhancedUserInterface(for window: AXUIElement) -> Bool? {
         guard let processID = AXElementReader.processIdentifier(of: window) else { return nil }
         let application = AXUIElementCreateApplication(processID)
-        AXUIElementSetMessagingTimeout(application, 0.2)
+        AXUIElementSetMessagingTimeout(application, Self.messagingTimeout)
         let enabled: Bool? = AXElementReader.attribute(Self.enhancedUserInterfaceAttribute, from: application)
         guard enabled == true else { return enabled }
         _ = AXUIElementSetAttributeValue(
@@ -337,7 +461,7 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     private func restoreEnhancedUserInterface(_ enabled: Bool?, for window: AXUIElement) {
         guard enabled == true, let processID = AXElementReader.processIdentifier(of: window) else { return }
         let application = AXUIElementCreateApplication(processID)
-        AXUIElementSetMessagingTimeout(application, 0.2)
+        AXUIElementSetMessagingTimeout(application, Self.messagingTimeout)
         _ = AXUIElementSetAttributeValue(
             application,
             Self.enhancedUserInterfaceAttribute as CFString,

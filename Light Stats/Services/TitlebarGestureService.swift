@@ -21,7 +21,7 @@ protocol TitlebarGestureControlling: AnyObject {
     func setSuspended(_ suspended: Bool)
 }
 
-final class TitlebarGestureService: TitlebarGestureControlling {
+nonisolated final class TitlebarGestureService: TitlebarGestureControlling, @unchecked Sendable {
     private enum GestureEvent {
         case threshold(WindowSnapAction, CGPoint, SnapGestureZone)
         case ready(WindowSnapAction, CGPoint, SnapGestureZone)
@@ -56,12 +56,13 @@ final class TitlebarGestureService: TitlebarGestureControlling {
     private var suspended = false
     private var tapRunLoop: CFRunLoop?
     private var tapThread: Thread?
+    private var tapGeneration: UInt64 = 0
 
     private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
     private var gestureState = GestureState()
     private var previewTimeoutTask: Task<Void, Never>?
     private var previewToken: UInt64 = 0
+    private var previewSessionActive = false
 
     private let resistanceThreshold: Double = 20
     private let hapticThreshold: Double = 40
@@ -71,7 +72,7 @@ final class TitlebarGestureService: TitlebarGestureControlling {
     private let previewIdleTimeout: TimeInterval = 0.45
     private let triggerCooldown: TimeInterval = 0.55
 
-    var isRunning: Bool {
+    nonisolated var isRunning: Bool {
         stateLock.lock(); defer { stateLock.unlock() }
         return running
     }
@@ -81,53 +82,85 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         self.previewService = previewService
     }
 
-    func start() -> Bool {
+    deinit {
+        stop()
+    }
+
+    nonisolated func start() -> Bool {
         guard !isRunning else { return true }
         guard snappingService.checkPermission(promptIfNeeded: false) else { return false }
 
-        setRunning(true)
-        let thread = Thread { [weak self] in self?.runTapLoop() }
+        stateLock.lock()
+        guard !running else { stateLock.unlock(); return true }
+        running = true
+        tapGeneration &+= 1
+        let generation = tapGeneration
+        let thread = Thread { [weak self] in self?.runTapLoop(generation: generation) }
         thread.name = "com.lightstats.titlebar-gestures"
         thread.qualityOfService = .userInteractive
         tapThread = thread
+        stateLock.unlock()
+
         thread.start()
         return true
     }
 
-    func stop() {
+    nonisolated func stop() {
         stateLock.lock()
         guard running else { stateLock.unlock(); return }
         running = false
+        tapGeneration &+= 1
+        previewSessionActive = false
+        previewToken += 1
+        gestureState = GestureState()
+        let timeoutTask = previewTimeoutTask
+        previewTimeoutTask = nil
         let loop = tapRunLoop
+        tapRunLoop = nil
+        tapThread = nil
+        eventTap = nil
         stateLock.unlock()
 
-        cancelPreviewTimeout()
-        invalidatePreviewToken()
+        timeoutTask?.cancel()
         hidePreview()
 
         if let loop {
             CFRunLoopStop(loop)
+            CFRunLoopWakeUp(loop)
         }
-        tapThread = nil
     }
 
-    func setSuspended(_ suspended: Bool) {
+    nonisolated func setSuspended(_ suspended: Bool) {
         stateLock.lock()
         self.suspended = suspended
+        var timeoutTask: Task<Void, Never>?
         if suspended {
+            previewSessionActive = false
             gestureState = GestureState()
             previewToken += 1
+            timeoutTask = previewTimeoutTask
+            previewTimeoutTask = nil
         }
         stateLock.unlock()
 
         guard suspended else { return }
-        cancelPreviewTimeout()
+        timeoutTask?.cancel()
         hidePreview()
     }
 
-    private func runTapLoop() {
-        guard let (tap, source) = makeTap() else {
-            setRunning(false)
+    private func isRunning(generation: UInt64) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return running && tapGeneration == generation
+    }
+
+    private func runTapLoop(generation: UInt64) {
+        guard isRunning(generation: generation), let (tap, source) = makeTap() else {
+            stateLock.lock()
+            if tapGeneration == generation {
+                running = false
+                tapThread = nil
+            }
+            stateLock.unlock()
             return
         }
 
@@ -135,21 +168,33 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         CFRunLoopAddSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
-        eventTap = tap
-        runLoopSource = source
-        setRunLoop(runLoop)
-        logger.info("Titlebar gesture service started")
+        stateLock.lock()
+        let shouldRun = running && tapGeneration == generation
+        if shouldRun {
+            tapRunLoop = runLoop
+            eventTap = tap
+        }
+        stateLock.unlock()
 
-        while isRunning {
-            let result = CFRunLoopRunInMode(.defaultMode, 1.0e10, false)
-            if result == .stopped { break }
+        if shouldRun {
+            logger.info("Titlebar gesture service started")
+            while isRunning(generation: generation) {
+                let result = CFRunLoopRunInMode(.defaultMode, 1.0e10, false)
+                if result == .stopped || result == .finished { break }
+            }
         }
 
         CFRunLoopRemoveSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: false)
-        eventTap = nil
-        runLoopSource = nil
-        setRunLoop(nil)
+        CFMachPortInvalidate(tap)
+        stateLock.lock()
+        if tapGeneration == generation {
+            running = false
+            tapRunLoop = nil
+            tapThread = nil
+            eventTap = nil
+        }
+        stateLock.unlock()
         logger.info("Titlebar gesture service stopped")
     }
 
@@ -176,35 +221,29 @@ final class TitlebarGestureService: TitlebarGestureControlling {
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             logger.error("Failed to create run loop source for titlebar gesture tap")
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             return nil
         }
         return (tap, source)
     }
 
-    private func setRunning(_ value: Bool) {
-        stateLock.lock(); defer { stateLock.unlock() }
-        running = value
-    }
-
-    private func setRunLoop(_ loop: CFRunLoop?) {
-        stateLock.lock(); defer { stateLock.unlock() }
-        tapRunLoop = loop
-    }
-
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            stateLock.lock()
+            let activeTap = running ? eventTap : nil
+            stateLock.unlock()
+            guard let activeTap else { return }
+            CGEvent.tapEnable(tap: activeTap, enable: true)
             EventTapDiagnostics.recordDisabled(tap: "titlebarGesture", type: type)
             resetGestureAndHidePreview()
-            if let eventTap {
-                CGEvent.tapEnable(tap: eventTap, enable: true)
-            }
             return
         }
 
         stateLock.lock()
-        let isSuspended = suspended
+        let active = running && !suspended
         stateLock.unlock()
-        guard !isSuspended else { return }
+        guard active else { return }
 
         let isContinuous = event.getIntegerValueField(.scrollWheelEventIsContinuous) != 0
         guard isContinuous else { return }
@@ -217,14 +256,9 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         switch releaseDisposition(for: event) {
         case .ended:
             handleGestureEvent(releaseGesture())
-            // Hard guarantee, independent of what the state machine decided: once the fingers are
-            // up no preview may survive. A preview that outlives its gesture is the one failure
-            // users actually notice.
-            endPreviewSession()
             return
         case .cancelled:
             handleGestureEvent(cancelGesture())
-            endPreviewSession()
             return
         case .none:
             break
@@ -273,9 +307,12 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         defer { stateLock.unlock() }
 
         if now - gestureState.lastEventAt > resetInterval {
-            let shouldCancel = gestureState.thresholdAction != nil || gestureState.readyAction != nil
+            let shouldCancel = previewSessionActive
+                || gestureState.thresholdAction != nil
+                || gestureState.readyAction != nil
             gestureState = GestureState()
             if shouldCancel {
+                previewSessionActive = false
                 previewToken += 1
                 return .cancel
             }
@@ -286,15 +323,24 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         gestureState.lastPoint = point
         gestureState.zone = zone
 
+        let allowsVertical: Bool
+        switch zone {
+        case .pointer: allowsVertical = true
+        case .titlebar: allowsVertical = false
+        }
+
         guard let resistanceAction = dominantAction(
             deltaX: gestureState.deltaX,
             deltaY: gestureState.deltaY,
             threshold: resistanceThreshold,
-            allowsVertical: zone == .pointer
+            allowsVertical: allowsVertical
         ) else {
-            let shouldCancel = gestureState.thresholdAction != nil || gestureState.readyAction != nil
+            let shouldCancel = previewSessionActive
+                || gestureState.thresholdAction != nil
+                || gestureState.readyAction != nil
             if shouldCancel {
                 gestureState = GestureState(lastEventAt: now)
+                previewSessionActive = false
                 previewToken += 1
                 return .cancel
             }
@@ -303,6 +349,7 @@ final class TitlebarGestureService: TitlebarGestureControlling {
 
         if let readyAction = gestureState.readyAction, readyAction != resistanceAction {
             gestureState = GestureState(lastEventAt: now)
+            previewSessionActive = false
             previewToken += 1
             return .cancel
         }
@@ -311,10 +358,11 @@ final class TitlebarGestureService: TitlebarGestureControlling {
             deltaX: gestureState.deltaX,
             deltaY: gestureState.deltaY,
             threshold: hapticThreshold,
-            allowsVertical: zone == .pointer
+            allowsVertical: allowsVertical
         ),
            gestureState.thresholdAction != action {
             gestureState.thresholdAction = action
+            previewSessionActive = true
             return .threshold(action, point, zone)
         }
 
@@ -323,13 +371,14 @@ final class TitlebarGestureService: TitlebarGestureControlling {
             deltaX: gestureState.deltaX,
             deltaY: gestureState.deltaY,
             threshold: completionThreshold,
-            allowsVertical: zone == .pointer
+            allowsVertical: allowsVertical
         ) else {
             return nil
         }
 
         if gestureState.readyAction != action {
             gestureState.readyAction = action
+            previewSessionActive = true
             return .ready(action, point, zone)
         }
         return nil
@@ -338,22 +387,24 @@ final class TitlebarGestureService: TitlebarGestureControlling {
     private func hasActivePreviewGesture() -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
-        return gestureState.thresholdAction != nil || gestureState.readyAction != nil
+        return previewSessionActive || gestureState.thresholdAction != nil || gestureState.readyAction != nil
     }
 
     private func releaseGesture() -> GestureEvent? {
         stateLock.lock()
         defer { stateLock.unlock() }
 
-        guard let point = gestureState.lastPoint else { return nil }
-        let zone = gestureState.zone
-        if let action = gestureState.readyAction {
+        let hadPreview = previewSessionActive
+        if let point = gestureState.lastPoint, let action = gestureState.readyAction {
+            let zone = gestureState.zone
             gestureState = GestureState(lastEventAt: ProcessInfo.processInfo.systemUptime)
+            previewSessionActive = false
             previewToken += 1
             return .commit(action, point, zone)
         }
-        if gestureState.thresholdAction != nil {
+        if hadPreview || gestureState.thresholdAction != nil || gestureState.readyAction != nil {
             gestureState = GestureState(lastEventAt: ProcessInfo.processInfo.systemUptime)
+            previewSessionActive = false
             previewToken += 1
             return .cancel
         }
@@ -365,10 +416,14 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         stateLock.lock()
         defer { stateLock.unlock() }
 
-        let wasActive = gestureState.thresholdAction != nil || gestureState.readyAction != nil
+        let wasActive = previewSessionActive
+            || gestureState.thresholdAction != nil
+            || gestureState.readyAction != nil
         gestureState = GestureState(lastEventAt: ProcessInfo.processInfo.systemUptime)
+        guard wasActive else { return nil }
+        previewSessionActive = false
         previewToken += 1
-        return wasActive ? .cancel : nil
+        return .cancel
     }
 
     private func releaseDisposition(for event: CGEvent) -> ReleaseDisposition {
@@ -410,36 +465,42 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         }
         return nil
     }
+}
+
+// MARK: - Preview Lifecycle
+
+nonisolated extension TitlebarGestureService {
 
     private func showPreview(for action: WindowSnapAction, at point: CGPoint, zone: SnapGestureZone, feedback: Bool = false) {
         let token = currentPreviewToken()
         Task { @MainActor [weak self] in
-            guard let self, isPreviewTokenCurrent(token) else { return }
+            guard let self, self.isPreviewTokenCurrent(token) else { return }
 
             // Refuse the whole gesture if it started on a control: the app is already reacting to
             // that swipe, and the tap cannot swallow it. Clearing the state here also stops the
             // release from committing, so nothing moves even if the finger keeps going.
-            if let rejection = snappingService.gestureRejection(at: point, zone: zone) {
-                rejectGesture(action, zone: zone, reason: rejection, token: token)
+            if let rejection = self.snappingService.gestureRejection(at: point, zone: zone) {
+                self.rejectGesture(action, zone: zone, reason: rejection, token: token)
                 return
             }
 
-            schedulePreviewTimeout()
-            guard let frame = snappingService.previewFrame(for: action, at: point, zone: zone) else {
-                if isPreviewTokenCurrent(token) {
-                    previewService.hide()
+            self.schedulePreviewTimeout()
+            guard let frame = self.snappingService.previewFrame(for: action, at: point, zone: zone) else {
+                if self.clearPreviewIfTokenCurrent(token) {
+                    self.previewService.hide()
                 }
                 return
             }
-            guard isPreviewTokenCurrent(token) else { return }
+            guard self.markPreviewVisibleIfTokenCurrent(token) else { return }
             if feedback {
-                performElasticThresholdFeedback()
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
             }
-            previewService.show(frame: frame)
+            self.previewService.show(frame: frame)
         }
     }
 
     /// Drops the in-flight gesture after its start point turned out to be unusable.
+    @MainActor
     private func rejectGesture(_ action: WindowSnapAction, zone: SnapGestureZone, reason: String, token: UInt64) {
         stateLock.lock()
         guard previewToken == token else {
@@ -447,11 +508,14 @@ final class TitlebarGestureService: TitlebarGestureControlling {
             return
         }
         previewToken += 1
+        previewSessionActive = false
         gestureState = GestureState(lastEventAt: ProcessInfo.processInfo.systemUptime)
+        let timeoutTask = previewTimeoutTask
+        previewTimeoutTask = nil
         stateLock.unlock()
 
-        cancelPreviewTimeout()
-        hidePreview()
+        timeoutTask?.cancel()
+        previewService.hide()
         // 这是「同一种拒绝每秒来几次」的高频事件：同一 (动作, 区域, 原因) 每分钟最多一条，
         // 记录里带上被折叠的次数。逐条写曾在一天里产生 3000+ 行，把报告淹掉。
         DiagnosticLogService.recordThrottled(
@@ -467,13 +531,6 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         )
     }
 
-    /// Cancels the preview timer, invalidates pending preview work, and hides the overlay.
-    private func endPreviewSession() {
-        cancelPreviewTimeout()
-        invalidatePreviewToken()
-        hidePreview()
-    }
-
     private func currentPreviewToken() -> UInt64 {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -486,16 +543,32 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         return previewToken == token
     }
 
-    private func invalidatePreviewToken() {
+    private func markPreviewVisibleIfTokenCurrent(_ token: UInt64) -> Bool {
         stateLock.lock()
-        previewToken += 1
-        gestureState = GestureState()
-        stateLock.unlock()
+        defer { stateLock.unlock() }
+        guard previewToken == token else { return false }
+        previewSessionActive = true
+        return true
+    }
+
+    private func clearPreviewIfTokenCurrent(_ token: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        guard previewToken == token else { return false }
+        previewSessionActive = false
+        return true
     }
 
     private func resetGestureAndHidePreview() {
-        cancelPreviewTimeout()
-        invalidatePreviewToken()
+        stateLock.lock()
+        previewSessionActive = false
+        previewToken += 1
+        gestureState = GestureState()
+        let timeoutTask = previewTimeoutTask
+        previewTimeoutTask = nil
+        stateLock.unlock()
+
+        timeoutTask?.cancel()
         hidePreview()
     }
 
@@ -529,9 +602,10 @@ final class TitlebarGestureService: TitlebarGestureControlling {
         stateLock.lock()
         let shouldCancel = previewToken == token
             && gestureState.lastEventAt == lastEventAt
-            && (gestureState.thresholdAction != nil || gestureState.readyAction != nil)
+            && (previewSessionActive || gestureState.thresholdAction != nil || gestureState.readyAction != nil)
         if shouldCancel {
             previewToken += 1
+            previewSessionActive = false
             gestureState = GestureState()
             previewTimeoutTask = nil
         }
@@ -544,12 +618,6 @@ final class TitlebarGestureService: TitlebarGestureControlling {
     private func hidePreview() {
         Task { @MainActor [weak self] in
             self?.previewService.hide()
-        }
-    }
-
-    private func performElasticThresholdFeedback() {
-        Task { @MainActor in
-            NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
         }
     }
 }

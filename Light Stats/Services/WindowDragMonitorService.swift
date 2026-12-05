@@ -88,6 +88,7 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
 
     private struct DragState {
         var downPoint: CGPoint?
+        var downTime: TimeInterval = 0
         var window: DraggedWindow?
         var initialFrame: CGRect?
         var isMoving = false
@@ -96,6 +97,7 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         var lastPointerSample: TimeInterval = 0
         var lastFrameSample: TimeInterval = 0
         var frameSamplePending = false
+        var resolveInFlight = false
         var resolveAttempts = 0
         var lastResolveAt: TimeInterval = 0
         /// Why the last eligibility read refused the window, kept until the drag ends.
@@ -118,12 +120,12 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
     private var suspended = false
     private var dragState = DragState()
     private var generation: UInt64 = 0
+    private var tapGeneration: UInt64 = 0
     private var shakeDetector = DragShakeDetector()
 
     private var tapRunLoop: CFRunLoop?
     private var tapThread: Thread?
     private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
 
     /// Pointer sampling interval. Every event is cheap, but the zone only changes at a rate a person
     /// can perceive, so there is no reason to recompute it faster than this.
@@ -144,52 +146,63 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
     var onCancel: (() -> Void)?
     var onShake: ((DraggedWindow) -> Void)?
 
-    var isRunning: Bool {
+    deinit {
+        stop()
+    }
+
+    nonisolated var isRunning: Bool {
         stateLock.lock(); defer { stateLock.unlock() }
         return running
     }
 
-    func update(configuration: SnapConfiguration) {
+    nonisolated func update(configuration: SnapConfiguration) {
         configurationBox.update(configuration)
     }
 
     // MARK: - Lifecycle
 
-    func start() -> Bool {
+    nonisolated func start() -> Bool {
         guard !isRunning else { return true }
         guard AccessibilityPermission.isTrusted(prompt: false) else { return false }
 
         stateLock.lock()
+        guard !running else { stateLock.unlock(); return true }
         dragState = DragState()
         running = true
-        stateLock.unlock()
-
-        let thread = Thread { [weak self] in self?.runTapLoop() }
+        tapGeneration &+= 1
+        let tapGen = tapGeneration
+        let thread = Thread { [weak self] in self?.runTapLoop(generation: tapGen) }
         thread.name = "com.lightstats.window-drag-monitor"
         thread.qualityOfService = .userInteractive
         tapThread = thread
+        stateLock.unlock()
+
         thread.start()
         return true
     }
 
-    func stop() {
+    nonisolated func stop() {
         stateLock.lock()
         guard running else { stateLock.unlock(); return }
         running = false
         generation &+= 1
+        tapGeneration &+= 1
         dragState = DragState()
         let loop = tapRunLoop
+        tapRunLoop = nil
+        tapThread = nil
+        eventTap = nil
         stateLock.unlock()
 
         if let loop {
             CFRunLoopStop(loop)
+            CFRunLoopWakeUp(loop)
         }
-        tapThread = nil
         publish(.idle)
     }
 
     /// Temporarily ignores drags — used while one of our own panels is open or a sheet is up.
-    func setSuspended(_ suspended: Bool) {
+    nonisolated func setSuspended(_ suspended: Bool) {
         stateLock.lock()
         self.suspended = suspended
         if suspended {
@@ -202,10 +215,18 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
 
     // MARK: - Tap
 
-    private func runTapLoop() {
-        guard let (tap, source) = makeTap() else {
+    private func isRunning(tapGeneration expected: UInt64) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return running && tapGeneration == expected
+    }
+
+    private func runTapLoop(generation tapGen: UInt64) {
+        guard isRunning(tapGeneration: tapGen), let (tap, source) = makeTap() else {
             stateLock.lock()
-            running = false
+            if tapGeneration == tapGen {
+                running = false
+                tapThread = nil
+            }
             stateLock.unlock()
             return
         }
@@ -214,24 +235,32 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         CFRunLoopAddSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
-        eventTap = tap
-        runLoopSource = source
         stateLock.lock()
-        tapRunLoop = runLoop
+        let shouldRun = running && tapGeneration == tapGen
+        if shouldRun {
+            tapRunLoop = runLoop
+            eventTap = tap
+        }
         stateLock.unlock()
-        logger.info("Window drag monitor started")
 
-        while isRunning {
-            let result = CFRunLoopRunInMode(.defaultMode, 1.0e10, false)
-            if result == .stopped { break }
+        if shouldRun {
+            logger.info("Window drag monitor started")
+            while isRunning(tapGeneration: tapGen) {
+                let result = CFRunLoopRunInMode(.defaultMode, 1.0e10, false)
+                if result == .stopped || result == .finished { break }
+            }
         }
 
-        CFRunLoopRemoveSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: false)
-        eventTap = nil
-        runLoopSource = nil
+        CFRunLoopRemoveSource(runLoop, source, .commonModes)
+        CFMachPortInvalidate(tap)
         stateLock.lock()
-        tapRunLoop = nil
+        if tapGeneration == tapGen {
+            tapRunLoop = nil
+            tapThread = nil
+            eventTap = nil
+            running = false
+        }
         stateLock.unlock()
         logger.info("Window drag monitor stopped")
     }
@@ -271,11 +300,13 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            stateLock.lock()
+            let activeTap = running ? eventTap : nil
+            stateLock.unlock()
+            guard let activeTap else { return }
+            CGEvent.tapEnable(tap: activeTap, enable: true)
             EventTapDiagnostics.recordDisabled(tap: "windowDrag", type: type)
             cancelDrag()
-            if let eventTap {
-                CGEvent.tapEnable(tap: eventTap, enable: true)
-            }
             return
         }
 
@@ -303,9 +334,16 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
     }
 
     private func beginDrag(at point: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
         stateLock.lock()
         generation &+= 1
-        dragState = DragState(downPoint: point)
+        dragState = DragState(
+            downPoint: point,
+            downTime: now,
+            resolveInFlight: true,
+            resolveAttempts: 1,
+            lastResolveAt: now
+        )
         shakeDetector.reset()
         stateLock.unlock()
         resolveWindow(at: point)
@@ -323,20 +361,20 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
             stateLock.unlock()
             return
         }
-        // The lookup is retried a bounded number of times for the same reason: at mouse-down
-        // the Accessibility tree frequently has not caught up with the window under the cursor, and
-        // one failed lookup used to mean the whole drag was ignored. Bounded rather than open-ended,
-        // so a drag across empty desktop costs a handful of hit tests and then stops.
         let shouldResolve = dragState.window == nil
+            && !dragState.resolveInFlight
             && dragState.resolveAttempts < self.maximumResolveAttempts
             && now - dragState.lastResolveAt >= self.resolveRetryInterval
         if shouldResolve {
             dragState.resolveAttempts += 1
             dragState.lastResolveAt = now
+            dragState.resolveInFlight = true
         }
-        let shouldSamplePointer = now - dragState.lastPointerSample >= pointerSampleInterval
+        let shouldSamplePointer = dragState.isMoving && now - dragState.lastPointerSample >= pointerSampleInterval
         if shouldSamplePointer { dragState.lastPointerSample = now }
-        let shouldSampleFrame = dragState.window != nil && !dragState.frameSamplePending
+        let shouldSampleFrame = dragState.window != nil
+            && !dragState.isResizing
+            && !dragState.frameSamplePending
             && now - dragState.lastFrameSample >= frameSampleInterval
         if shouldSampleFrame {
             dragState.lastFrameSample = now
@@ -349,14 +387,12 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         stateLock.unlock()
 
         if shouldResolve {
-            resolveWindow(at: downPoint)
+            resolveWindow(at: point)
         }
         // Pointer work first: it is pure arithmetic, and it is what actually decides the zone.
         if shouldSamplePointer {
             updateZone(pointer: point, window: window)
         }
-        // Frame work second, and only when a window is known. This is what proves the gesture is a
-        // window move rather than a selection or a resize.
         if let window, shouldSampleFrame {
             sampleFrame(for: window)
         }
@@ -380,13 +416,6 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
     }
 
     private func endDrag(at point: CGPoint) {
-        let configuration = configurationBox.current()
-        stateLock.lock()
-        let previousZone = dragState.lastZone
-        stateLock.unlock()
-        let zone = ScreenGeometryProvider.screen(containing: point).map {
-            SnapZonePolicy.result(pointer: point, screen: $0, configuration: configuration.effectiveZones, previous: previousZone)
-        } ?? .none
         stateLock.lock()
         let state = dragState
         generation &+= 1
@@ -395,7 +424,7 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         stateLock.unlock()
         shakeDetector.reset()
 
-        guard state.downPoint != nil else { return }
+        guard let downPoint = state.downPoint else { return }
         // One verdict per drag, not one per resolve attempt. A drag that moved far enough to resolve
         // and ended with no window is the only thing worth a record, and it carries how many reads
         // it took so a window whose label settles slowly is distinguishable from one that never
@@ -406,8 +435,17 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
                 "attempts": String(state.resolveAttempts)
             ])
         }
+        let movedDistance = hypot(point.x - downPoint.x, point.y - downPoint.y)
+        let canFastDrop = state.window != nil && !state.isResizing && movedDistance >= activationDistance
+        guard state.isMoving || canFastDrop else { return }
+
+        let configuration = configurationBox.current()
+        let zone = ScreenGeometryProvider.screen(containing: point).map {
+            SnapZonePolicy.result(pointer: point, screen: $0, configuration: configuration.effectiveZones, previous: state.lastZone)
+        } ?? .none
+        guard state.isMoving || zone.target != nil || zone.isIslandActive else { return }
         let drop = WindowDragState(
-            isMoving: state.isMoving && !state.isResizing,
+            isMoving: !state.isResizing,
             zone: zone,
             pointer: point,
             windowFrame: state.lastFrame,
@@ -417,9 +455,6 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         )
         Task { @MainActor [weak self] in
             guard let self, self.isCurrent(token) else { return }
-            // A resolved window and no observed resize is enough to hand the drop on: whether the
-            // window really moved is decided where its frame is read, not from a sample that a fast
-            // drag may never have produced.
             if drop.draggedWindow != nil, !drop.isResizing {
                 self.onDrop?(drop)
             } else {
@@ -446,8 +481,11 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
             self.onCancel?()
         }
     }
+}
 
-    // MARK: - Accessibility work
+// MARK: - Accessibility work
+
+nonisolated extension WindowDragMonitorService {
 
     /// Resolves the window under the mouse-down point, off the tap thread.
     ///
@@ -458,6 +496,11 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         let requestedAt = ProcessInfo.processInfo.systemUptime
         AXCommandQueue.shared.async { [weak self] in
             guard let self, self.isCurrent(token) else { return }
+            defer {
+                self.stateLock.lock()
+                if self.generation == token { self.dragState.resolveInFlight = false }
+                self.stateLock.unlock()
+            }
             // A hit test that lands on one of our own surfaces is answered on this very thread, and
             // AppKit's Accessibility entry points may only run on the main one. See `OwnSurfaceHitTest`.
             guard !OwnSurfaceHitTest.wouldResolveOwnUI(at: point) else { return }
@@ -548,31 +591,59 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
                 self.dragState.isMoving = true
             }
             self.dragState.lastFrame = frame
-            let movementChanged = self.dragState.isMoving != wasMoving
-            let state = WindowDragState(
-                isMoving: self.dragState.isMoving,
-                zone: self.dragState.lastZone,
-                pointer: self.dragState.lastPoint ?? self.dragState.downPoint ?? .zero,
-                windowFrame: frame,
-                initialFrame: initial,
-                isResizing: self.dragState.isResizing,
-                draggedWindow: self.dragState.window
-            )
+            let isNowMoving = self.dragState.isMoving
+            let isNowResizing = self.dragState.isResizing
+            let pointer = self.dragState.lastPoint ?? self.dragState.downPoint ?? .zero
+            let previousZone = self.dragState.lastZone
+            let draggedWindow = self.dragState.window
+            let movementChanged = isNowMoving != wasMoving
             self.stateLock.unlock()
 
             // Only the transition is published. Everything after it is driven by the pointer, which
             // is far cheaper and is what the zone actually depends on.
             guard movementChanged else { return }
+
+            var zone = previousZone
+            if isNowMoving, let screen = ScreenGeometryProvider.screen(containing: pointer) {
+                let configuration = self.configurationBox.current()
+                zone = SnapZonePolicy.result(
+                    pointer: pointer,
+                    screen: screen,
+                    configuration: configuration.effectiveZones,
+                    previous: previousZone
+                )
+                self.stateLock.lock()
+                if self.generation == token {
+                    self.dragState.lastZone = zone
+                    self.dragState.lastPublishedPoint = pointer
+                }
+                self.stateLock.unlock()
+            }
+
+            let state = WindowDragState(
+                isMoving: isNowMoving,
+                zone: zone,
+                pointer: pointer,
+                windowFrame: frame,
+                initialFrame: initial,
+                isResizing: isNowResizing,
+                draggedWindow: draggedWindow
+            )
             self.publish(state, token: token)
         }
     }
 
     private func updateZone(pointer: CGPoint, window: DraggedWindow?) {
-        guard let screen = ScreenGeometryProvider.screen(containing: pointer) else { return }
-        let configuration = configurationBox.current()
         stateLock.lock()
+        guard dragState.downPoint != nil, dragState.isMoving else {
+            stateLock.unlock()
+            return
+        }
         let previousZone = dragState.lastZone
         stateLock.unlock()
+
+        guard let screen = ScreenGeometryProvider.screen(containing: pointer) else { return }
+        let configuration = configurationBox.current()
         let result = SnapZonePolicy.result(
             pointer: pointer,
             screen: screen,
@@ -581,9 +652,12 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         )
 
         stateLock.lock()
+        guard dragState.downPoint != nil, dragState.isMoving else {
+            stateLock.unlock()
+            return
+        }
         let changed = result != dragState.lastZone
         dragState.lastZone = result
-        let isMoving = dragState.isMoving
         let isResizing = dragState.isResizing
         let frame = dragState.lastFrame
         let initial = dragState.initialFrame
@@ -601,7 +675,6 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         }
         stateLock.unlock()
 
-        guard isMoving else { return }
         if changed {
             DiagnosticLogService.record(category: "windowManagement", action: "dragZoneChanged", fields: [
                 "zone": result.zone.rawValue,
@@ -662,11 +735,13 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
     private static func windowElement(from element: AXUIElement) -> AXUIElement? {
         AXUIElementSetMessagingTimeout(element, 0.06)
         if let window: AXUIElement = AXElementReader.attribute(kAXWindowAttribute, from: element) {
+            AXUIElementSetMessagingTimeout(window, 0.06)
             return window
         }
         var current: AXUIElement? = element
         for _ in 0..<8 {
             guard let candidate = current else { return nil }
+            AXUIElementSetMessagingTimeout(candidate, 0.06)
             let role: String? = AXElementReader.attribute(kAXRoleAttribute, from: candidate)
             if role == kAXWindowRole as String { return candidate }
             current = AXElementReader.attribute(kAXParentAttribute, from: candidate)

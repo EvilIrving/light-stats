@@ -265,20 +265,24 @@ nonisolated final class KeyboardLockService: KeyboardLocking, @unchecked Sendabl
         }
     }
 
-    private func reEnableTapsIfRunning(force: Bool) {
-        guard isRunning else { return }
+    @discardableResult
+    private func reEnableTapsIfRunning(force: Bool) -> Bool {
+        guard isRunning else { return false }
         if let hidTap, force || !CGEvent.tapIsEnabled(tap: hidTap) {
             CGEvent.tapEnable(tap: hidTap, enable: true)
         }
         if let sessionTap, force || !CGEvent.tapIsEnabled(tap: sessionTap) {
             CGEvent.tapEnable(tap: sessionTap, enable: true)
         }
+        return true
     }
 
     /// 吞掉策略允许拦截的所有事件；系统因超时或用户输入临时禁用 tap 时立即恢复。
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            reEnableTapsIfRunning(force: true)
+            if reEnableTapsIfRunning(force: true) {
+                EventTapDiagnostics.recordDisabled(tap: "keyboardLock", type: type)
+            }
             return Unmanaged.passUnretained(event)
         }
 

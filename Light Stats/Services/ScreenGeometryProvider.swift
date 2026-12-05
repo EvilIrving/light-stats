@@ -35,20 +35,17 @@ nonisolated enum ScreenGeometryProvider {
 
     /// Cached display snapshot.
     ///
-    /// `NSScreen.screens` enumerates and sorts every display. The drag pipeline asks for the screen
-    /// under the pointer on each pointer sample — up to sixty times a second — so re-enumerating
-    /// each time would be work done purely to be thrown away. The cache is invalidated by
-    /// `didChangeScreenParametersNotification`, which is the only thing that can change the answer.
+    /// `NSScreen.screens` enumerates and sorts every display and must only be touched on the main
+    /// thread. Once seeded by `refreshOnMainActor()`, hot-path readers (including background event
+    /// taps) return the lock-protected snapshot in O(1) without calling into AppKit until
+    /// `invalidate()` or `refreshOnMainActor()` refreshes it after a display configuration change.
     private final class ScreenCache: @unchecked Sendable {
         private let lock = NSLock()
-        private var stamp: TimeInterval = -.infinity
         private var snapshot: Snapshot?
-        private let ttl: TimeInterval = 2
 
         func current(_ compute: () -> Snapshot) -> Snapshot {
             lock.lock()
-            let now = ProcessInfo.processInfo.systemUptime
-            if let snapshot, now - stamp < ttl {
+            if let snapshot {
                 lock.unlock()
                 return snapshot
             }
@@ -56,24 +53,41 @@ nonisolated enum ScreenGeometryProvider {
 
             let computed = compute()
             lock.lock()
+            if let existing = snapshot {
+                lock.unlock()
+                return existing
+            }
             snapshot = computed
-            stamp = ProcessInfo.processInfo.systemUptime
             lock.unlock()
             return computed
         }
 
-        func invalidate() {
+        func store(_ newSnapshot: Snapshot) {
             lock.lock()
-            stamp = -.infinity
+            snapshot = newSnapshot
             lock.unlock()
         }
     }
 
     private static let cache = ScreenCache()
 
-    /// Called when the display configuration changes; the next read rebuilds the snapshot.
+    /// Seeds or refreshes the cached display snapshot on the main actor.
+    @MainActor
+    static func refreshOnMainActor() {
+        let frames = NSScreen.screens.map { ($0.frame, $0.visibleFrame) }
+        cache.store(snapshot(cocoaFrames: frames))
+    }
+
+    /// Called when the display configuration changes; refreshes the cached snapshot on the main
+    /// actor without forcing background callers into AppKit.
     static func invalidate() {
-        cache.invalidate()
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { refreshOnMainActor() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { Self.refreshOnMainActor() }
+            }
+        }
     }
 
     /// The one rule for the Accessibility ↔ Cocoa reference height: the **primary** display's

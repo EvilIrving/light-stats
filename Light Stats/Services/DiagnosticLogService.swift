@@ -11,7 +11,18 @@ import os
 
 actor DiagnosticLogService {
 
-    static let shared = DiagnosticLogService(configuration: .production)
+    static let shared: DiagnosticLogService = {
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            let tempDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("LightStatsTests-Diagnostics", isDirectory: true)
+            return DiagnosticLogService(configuration: Configuration(
+                directory: tempDir,
+                retentionDays: 1,
+                maximumBytes: 5 * 1_024 * 1_024
+            ))
+        }
+        return DiagnosticLogService(configuration: .production)
+    }()
     nonisolated static let sessionID = UUID().uuidString
     nonisolated static var diagnosticsDirectoryURL: URL { Configuration.production.directory }
 

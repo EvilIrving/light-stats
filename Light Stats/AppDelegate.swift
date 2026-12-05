@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         recordApplicationLaunch()
         DiagnosticReportService.recordEnvironmentBaseline()
+        ScreenGeometryProvider.refreshOnMainActor()
 
         setupStatusItem()
         setupPopoverController()

@@ -32,9 +32,14 @@ nonisolated final class WindowPreviewIndex: @unchecked Sendable {
     private var configuration: SnapConfiguration = .default
     private var enabled = false
     private var generation: UInt64 = 0
+    private var debounceSequence: UInt64 = 0
+    private var pendingInvalidateTask: Task<Void, Never>?
 
     /// How long a snapshot is considered good enough to answer from without a refresh in flight.
     private let freshness: TimeInterval = 4
+    /// Coalescing delay for `invalidate()` bursts so rapid app activations do not immediately storm
+    /// `AXCommandQueue` while the user is clicking or dragging windows.
+    private let invalidateDebounceNanoseconds: UInt64 = 250_000_000
 
     private init() {}
 
@@ -72,9 +77,13 @@ nonisolated final class WindowPreviewIndex: @unchecked Sendable {
         self.configuration = configuration
         self.enabled = enabled
         generation &+= 1
+        debounceSequence &+= 1
+        let cancelledTask = pendingInvalidateTask
+        pendingInvalidateTask = nil
         if !enabled { groups = [] }
         refreshedAt = -.infinity
         lock.unlock()
+        cancelledTask?.cancel()
         refresh()
     }
 
@@ -91,16 +100,42 @@ nonisolated final class WindowPreviewIndex: @unchecked Sendable {
         return enabled ? configuration.exclusionSet : nil
     }
 
-    /// Forces a refresh — used when an application launches, quits, or comes forward, which are the
-    /// moments the answer genuinely changes.
+    /// Marks the cached snapshot stale and schedules a debounced refresh — used when an application
+    /// launches, quits, or comes forward so rapid activation bursts coalesce into one background pass.
     func invalidate() {
         lock.lock()
         refreshedAt = -.infinity
+        debounceSequence &+= 1
+        let sequence = debounceSequence
+        let previousTask = pendingInvalidateTask
+        guard enabled else {
+            pendingInvalidateTask = nil
+            lock.unlock()
+            previousTask?.cancel()
+            return
+        }
+        let delay = invalidateDebounceNanoseconds
+        pendingInvalidateTask = Task.detached(priority: .utility) { [weak self] in
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            self?.triggerDebouncedRefresh(sequence: sequence)
+        }
         lock.unlock()
-        refresh()
+        previousTask?.cancel()
     }
 
     // MARK: - Refreshing
+
+    private func triggerDebouncedRefresh(sequence: UInt64) {
+        lock.lock()
+        guard debounceSequence == sequence else {
+            lock.unlock()
+            return
+        }
+        pendingInvalidateTask = nil
+        lock.unlock()
+        refresh()
+    }
 
     private func refresh() {
         lock.lock()
@@ -108,10 +143,14 @@ nonisolated final class WindowPreviewIndex: @unchecked Sendable {
             lock.unlock()
             return
         }
+        debounceSequence &+= 1
+        let cancelledTask = pendingInvalidateTask
+        pendingInvalidateTask = nil
         isRefreshing = true
         let configuration = self.configuration
         let token = generation
         lock.unlock()
+        cancelledTask?.cancel()
 
         Task.detached(priority: .userInitiated) { [weak self] in
             self?.refreshSnapshot(configuration: configuration, token: token)

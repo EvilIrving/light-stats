@@ -103,6 +103,13 @@ extension FindMouseControlling {
 }
 
 final class FindMouseService: FindMouseControlling {
+    private enum EventOutcome {
+        case none
+        case doubleTapPending(Int)
+        case tripleTap(dismissSpotlight: Bool)
+        case dismissSpotlight
+    }
+
     private let logger = AppLogger(category: "FindMouse")
     private let stateLock = NSLock()
     private var running = false
@@ -133,6 +140,10 @@ final class FindMouseService: FindMouseControlling {
 
     init(presentationPointer: PresentationPointerControlling) {
         self.presentationPointer = presentationPointer
+    }
+
+    deinit {
+        stop()
     }
 
     /// Create the tap on this thread before returning true, matching
@@ -173,6 +184,10 @@ final class FindMouseService: FindMouseControlling {
         }
         stateLock.unlock()
 
+        if thread == nil, let (tap, _) = initialSession {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         thread?.start()
         return true
     }
@@ -183,14 +198,20 @@ final class FindMouseService: FindMouseControlling {
         guard running else { stateLock.unlock(); return }
         running = false
         detector.reset()
+        let wasSpotlightActive = clearSpotlightLocked()
         idleTimeoutTask?.cancel()
         idleTimeoutTask = nil
         let loop = tapRunLoop
         stateLock.unlock()
 
-        dismissSpotlightIfActive()
+        if wasSpotlightActive {
+            Task { @MainActor [weak self] in
+                self?.spotlight.hide()
+            }
+        }
         if let loop {
             CFRunLoopStop(loop)
+            CFRunLoopWakeUp(loop)
         }
     }
 
@@ -200,14 +221,21 @@ final class FindMouseService: FindMouseControlling {
         stateLock.lock()
         let changed = self.suspended != suspended
         self.suspended = suspended
+        var dismissSpotlight = false
         if suspended {
             detector.reset()
+            if changed {
+                dismissSpotlight = clearSpotlightLocked()
+            }
         }
         stateLock.unlock()
 
         if changed, suspended {
-            cancelPendingDoubleTap()
-            dismissSpotlightIfActive()
+            if dismissSpotlight {
+                Task { @MainActor [weak self] in
+                    self?.spotlight.hide()
+                }
+            }
             presentationPointer.stop()
         }
     }
@@ -238,6 +266,10 @@ final class FindMouseService: FindMouseControlling {
             }
             runTapSession(tap: tap, source: source)
         }
+        if let (tap, _) = pendingSession {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+        }
         Task { @MainActor [weak self] in
             self?.presentationPointer.stop()
         }
@@ -258,9 +290,8 @@ final class FindMouseService: FindMouseControlling {
         CFRunLoopAddSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
-        eventTap = tap
         runLoopSource = source
-        setRunLoop(runLoop)
+        setTapSession(runLoop: runLoop, tap: tap)
         logger.info("Find-my-mouse service started")
 
         while isRunning {
@@ -270,9 +301,9 @@ final class FindMouseService: FindMouseControlling {
 
         CFRunLoopRemoveSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: false)
-        eventTap = nil
+        CFMachPortInvalidate(tap)
         runLoopSource = nil
-        setRunLoop(nil)
+        setTapSession(runLoop: nil, tap: nil)
     }
 
     private func makeTap() -> (CFMachPort, CFRunLoopSource)? {
@@ -307,6 +338,8 @@ final class FindMouseService: FindMouseControlling {
 
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             logger.error("Failed to create run loop source for find-mouse tap")
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             return nil
         }
         return (tap, source)
@@ -317,96 +350,129 @@ final class FindMouseService: FindMouseControlling {
         running = value
     }
 
-    private func setRunLoop(_ loop: CFRunLoop?) {
+    private func setTapSession(runLoop: CFRunLoop?, tap: CFMachPort?) {
         stateLock.lock(); defer { stateLock.unlock() }
-        tapRunLoop = loop
+        tapRunLoop = runLoop
+        eventTap = tap
     }
 
     // MARK: - Event handling
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            EventTapDiagnostics.recordDisabled(tap: "findMouse", type: type)
             stateLock.lock()
-            detector.reset()
-            stateLock.unlock()
-            if let eventTap {
-                CGEvent.tapEnable(tap: eventTap, enable: true)
+            let activeTap = running ? eventTap : nil
+            if activeTap != nil {
+                detector.reset()
             }
+            stateLock.unlock()
+            guard let activeTap else { return }
+            CGEvent.tapEnable(tap: activeTap, enable: true)
+            EventTapDiagnostics.recordDisabled(tap: "findMouse", type: type)
             return
         }
 
+        let keyCode: Int64
+        let modifiers: UInt8
+        switch type {
+        case .flagsChanged, .keyDown:
+            keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            modifiers = eventModifiers(event.flags)
+        case .keyUp:
+            keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            modifiers = 0
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            keyCode = 0
+            modifiers = 0
+        default:
+            return
+        }
+
+        let outcome = processEventLocked(type: type, keyCode: keyCode, modifiers: modifiers)
+        applyEventOutcome(outcome)
+    }
+
+    private func processEventLocked(
+        type: CGEventType,
+        keyCode: Int64,
+        modifiers: UInt8
+    ) -> EventOutcome {
         stateLock.lock()
-        let isSuspended = suspended
-        stateLock.unlock()
-        guard !isSuspended else { return }
+        defer { stateLock.unlock() }
+        guard running, !suspended else { return .none }
 
         switch type {
         case .flagsChanged:
-            handleFlagsChanged(event)
-        case .keyDown:
-            guard !handleKeyDown(event) else { return }
-            cancelPendingDoubleTap()
-            dismissSpotlightIfActive()
-        case .keyUp:
-            handleKeyUp(event)
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            cancelPendingDoubleTap()
-            dismissSpotlightIfActive()
-        default:
-            break
-        }
-    }
-
-    private func handleFlagsChanged(_ event: CGEvent) {
-        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        stateLock.lock()
-        let key = triggerKey
-        stateLock.unlock()
-        guard key.isModifierOnly, keyCode == key.keyCode else { return }
-
-        let isPress = eventModifiers(event.flags) & key.modifiers != 0
-
-        let now = ProcessInfo.processInfo.systemUptime
-        if isPress {
-            stateLock.lock()
-            let action = detector.registerPress(at: now)
-            stateLock.unlock()
-            handleTriggerAction(action)
-        } else {
-            stateLock.lock()
+            guard triggerKey.isModifierOnly, keyCode == triggerKey.keyCode else { return .none }
+            let now = ProcessInfo.processInfo.systemUptime
+            if modifiers & triggerKey.modifiers != 0 {
+                return outcomeForTriggerAction(detector.registerPress(at: now))
+            }
             detector.registerRelease(at: now)
-            stateLock.unlock()
+            return .none
+
+        case .keyDown:
+            if !triggerKey.isModifierOnly,
+               keyCode == triggerKey.keyCode,
+               modifiers == triggerKey.modifiers {
+                let action = detector.registerPress(at: ProcessInfo.processInfo.systemUptime)
+                return outcomeForTriggerAction(action)
+            }
+            detector.cancelPendingDoubleTap()
+            return clearSpotlightLocked() ? .dismissSpotlight : .none
+
+        case .keyUp:
+            guard !triggerKey.isModifierOnly, keyCode == triggerKey.keyCode else { return .none }
+            detector.registerRelease(at: ProcessInfo.processInfo.systemUptime)
+            return .none
+
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            detector.cancelPendingDoubleTap()
+            return clearSpotlightLocked() ? .dismissSpotlight : .none
+
+        default:
+            return .none
         }
     }
 
-    private func handleKeyDown(_ event: CGEvent) -> Bool {
-        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        stateLock.lock()
-        let key = triggerKey
-        stateLock.unlock()
-        guard !key.isModifierOnly,
-              keyCode == key.keyCode,
-              eventModifiers(event.flags) == key.modifiers else { return false }
+    private func outcomeForTriggerAction(_ action: FindMouseTriggerAction) -> EventOutcome {
+        switch action {
+        case .none:
+            return .none
+        case .doubleTapPending(let token):
+            return .doubleTapPending(token)
+        case .tripleTap:
+            return .tripleTap(dismissSpotlight: clearSpotlightLocked())
+        }
+    }
 
-        let now = ProcessInfo.processInfo.systemUptime
-        stateLock.lock()
-        let action = detector.registerPress(at: now)
-        stateLock.unlock()
-        handleTriggerAction(action)
+    private func clearSpotlightLocked() -> Bool {
+        guard spotlightActive else { return false }
+        spotlightActive = false
         return true
     }
 
-    private func handleKeyUp(_ event: CGEvent) {
-        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-        stateLock.lock()
-        let key = triggerKey
-        guard !key.isModifierOnly, keyCode == key.keyCode else {
-            stateLock.unlock()
-            return
+    private func applyEventOutcome(_ outcome: EventOutcome) {
+        switch outcome {
+        case .none:
+            break
+        case .doubleTapPending(let token):
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                self?.commitDoubleTap(token: token)
+            }
+        case .tripleTap(let dismissSpotlight):
+            Task { @MainActor [weak self] in
+                if dismissSpotlight {
+                    self?.spotlight.hide()
+                }
+                self?.togglePresentationPointer()
+            }
+        case .dismissSpotlight:
+            Task { @MainActor [weak self] in
+                self?.spotlight.hide()
+            }
         }
-        detector.registerRelease(at: ProcessInfo.processInfo.systemUptime)
-        stateLock.unlock()
     }
 
     private func eventModifiers(_ flags: CGEventFlags) -> UInt8 {
@@ -417,23 +483,6 @@ final class FindMouseService: FindMouseControlling {
         if flags.contains(.maskCommand) { modifiers |= FindMouseTriggerKey.commandModifier }
         if flags.contains(.maskSecondaryFn) { modifiers |= FindMouseTriggerKey.functionModifier }
         return modifiers
-    }
-
-    private func handleTriggerAction(_ action: FindMouseTriggerAction) {
-        switch action {
-        case .none:
-            break
-        case .doubleTapPending(let token):
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 300_000_000)
-                self?.commitDoubleTap(token: token)
-            }
-        case .tripleTap:
-            dismissSpotlightIfActive()
-            Task { @MainActor [weak self] in
-                self?.togglePresentationPointer()
-            }
-        }
     }
 
     private func commitDoubleTap(token: Int) {
@@ -450,12 +499,6 @@ final class FindMouseService: FindMouseControlling {
         Task { @MainActor [weak self] in
             self?.showSpotlight()
         }
-    }
-
-    private func cancelPendingDoubleTap() {
-        stateLock.lock()
-        detector.cancelPendingDoubleTap()
-        stateLock.unlock()
     }
 
     @MainActor

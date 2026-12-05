@@ -112,7 +112,7 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
     }
 
     func handleScreenParametersChanged() {
-        ScreenGeometryProvider.invalidate()
+        ScreenGeometryProvider.refreshOnMainActor()
         snapIslandController.applyGeometryChange()
     }
 

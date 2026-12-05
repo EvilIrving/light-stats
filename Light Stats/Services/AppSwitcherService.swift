@@ -4,6 +4,7 @@
 //
 
 import AppKit
+import Carbon
 import CoreGraphics
 import Foundation
 import OSLog
@@ -74,21 +75,26 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     private var running = false
     private var suspended = false
+    private var disabledBySecureInput = false
     private var session = AppSwitcherSession(groups: [])
     private var switcherMode: AppSwitcherMode = .twoLevel
     private var deliveryRevision: UInt64 = 0
+    private var tapGeneration: UInt64 = 0
+    private var secureInputRecoveryToken: UInt64 = 0
 
     private var tapRunLoop: CFRunLoop?
     private var tapThread: Thread?
     private var eventTap: CFMachPort?
-    private var runLoopSource: CFRunLoopSource?
+    private var wakeObserver: NSObjectProtocol?
+    private var wakeRecoveryTask: Task<Void, Never>?
+    private var secureInputRecoveryTask: Task<Void, Never>?
     private var panelFrame: CGRect?
 
     var onSessionChanged: ((AppSwitcherSession) -> Void)?
     var onSessionEnded: ((WindowPreviewItem?) -> Void)?
     var sessionProvider: (() -> AppSwitcherSession)?
 
-    var isRunning: Bool {
+    nonisolated var isRunning: Bool {
         stateLock.lock(); defer { stateLock.unlock() }
         return running
     }
@@ -98,9 +104,13 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         return session.isShowing
     }
 
+    deinit {
+        stop()
+    }
+
     // MARK: - Lifecycle
 
-    func start() -> Bool {
+    nonisolated func start() -> Bool {
         guard !isRunning else { return true }
         guard AccessibilityPermission.isTrusted(prompt: false) else {
             logger.debug("App switcher needs Accessibility for an active event tap")
@@ -108,24 +118,36 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         }
 
         stateLock.lock()
+        guard !running else { stateLock.unlock(); return true }
         running = true
-        stateLock.unlock()
-
-        let thread = Thread { [weak self] in self?.runTapLoop() }
+        disabledBySecureInput = false
+        tapGeneration &+= 1
+        let generation = tapGeneration
+        let thread = Thread { [weak self] in self?.runTapLoop(generation: generation) }
         thread.name = "com.lightstats.app-switcher"
         thread.qualityOfService = .userInteractive
         tapThread = thread
+        stateLock.unlock()
+
+        registerForWakeNotifications()
         thread.start()
         return true
     }
 
-    func stop() {
+    nonisolated func stop() {
+        removeWakeObserver()
+
         stateLock.lock()
         guard running else { stateLock.unlock(); return }
         running = false
+        disabledBySecureInput = false
+        tapGeneration &+= 1
         let hadSession = session.isShowing
         session.cancel()
         let loop = tapRunLoop
+        tapRunLoop = nil
+        tapThread = nil
+        eventTap = nil
         stateLock.unlock()
 
         if hadSession {
@@ -133,17 +155,17 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         }
         if let loop {
             CFRunLoopStop(loop)
+            CFRunLoopWakeUp(loop)
         }
-        tapThread = nil
     }
 
-    func setMode(_ mode: AppSwitcherMode) {
+    nonisolated func setMode(_ mode: AppSwitcherMode) {
         stateLock.lock()
         switcherMode = mode
         stateLock.unlock()
     }
 
-    func setSuspended(_ suspended: Bool) {
+    nonisolated func setSuspended(_ suspended: Bool) {
         stateLock.lock()
         self.suspended = suspended
         if suspended {
@@ -152,6 +174,8 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         stateLock.unlock()
         if suspended {
             notifySessionEnded(nil)
+        } else {
+            requestTapRecovery()
         }
     }
 
@@ -202,38 +226,83 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     // MARK: - Tap
 
-    private func runTapLoop() {
-        guard let (tap, source) = makeTap() else {
-            stateLock.lock()
-            running = false
-            stateLock.unlock()
-            return
+    private func isRunning(generation: UInt64) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return running && tapGeneration == generation
+    }
+
+    private func runTapLoop(generation: UInt64) {
+        var consecutiveFailures = 0
+        var rapidRecreates = 0
+        while isRunning(generation: generation) {
+            guard let (tap, source) = makeTap() else {
+                consecutiveFailures += 1
+                if consecutiveFailures >= 3 {
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.2 * Double(consecutiveFailures))
+                continue
+            }
+            consecutiveFailures = 0
+            let startedAt = ProcessInfo.processInfo.systemUptime
+            runTapSession(tap: tap, source: source, generation: generation)
+            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+            if isRunning(generation: generation) {
+                if elapsed < 0.05 {
+                    rapidRecreates += 1
+                    Thread.sleep(forTimeInterval: min(0.5, 0.05 * Double(rapidRecreates)))
+                } else {
+                    rapidRecreates = 0
+                }
+            }
         }
 
+        stateLock.lock()
+        if tapGeneration == generation {
+            running = false
+            tapRunLoop = nil
+            tapThread = nil
+            eventTap = nil
+            disabledBySecureInput = false
+        }
+        stateLock.unlock()
+        logger.info("App switcher stopped")
+    }
+
+    private func runTapSession(tap: CFMachPort, source: CFRunLoopSource, generation: UInt64) {
         let runLoop = CFRunLoopGetCurrent()
         CFRunLoopAddSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
 
-        eventTap = tap
-        runLoopSource = source
         stateLock.lock()
-        tapRunLoop = runLoop
+        let shouldRun = running && tapGeneration == generation
+        if shouldRun {
+            tapRunLoop = runLoop
+            eventTap = tap
+        }
         stateLock.unlock()
-        logger.info("App switcher started")
 
-        while isRunning {
-            let result = CFRunLoopRunInMode(.defaultMode, 1.0e10, false)
-            if result == .stopped { break }
+        if shouldRun {
+            logger.info("App switcher started")
+            while isRunning(generation: generation) {
+                let result = CFRunLoopRunInMode(.defaultMode, 1.0e10, false)
+                if result == .stopped || result == .finished { break }
+            }
         }
 
         CFRunLoopRemoveSource(runLoop, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: false)
-        eventTap = nil
-        runLoopSource = nil
+        CFMachPortInvalidate(tap)
         stateLock.lock()
-        tapRunLoop = nil
+        if tapGeneration == generation {
+            if let current = tapRunLoop, CFEqual(current, runLoop) {
+                tapRunLoop = nil
+            }
+            if let currentTap = eventTap, CFEqual(currentTap, tap) {
+                eventTap = nil
+            }
+        }
         stateLock.unlock()
-        logger.info("App switcher stopped")
     }
 
     private func makeTap() -> (CFMachPort, CFRunLoopSource)? {
@@ -266,6 +335,8 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         }
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
             logger.error("Failed to create run loop source for app switcher tap")
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
             return nil
         }
         return (tap, source)
@@ -273,13 +344,37 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     private enum Disposition { case pass, swallow }
 
+    private func handleTapDisabled(type: CGEventType) {
+        stateLock.lock()
+        let activeTap = running ? eventTap : nil
+        stateLock.unlock()
+        guard let activeTap else { return }
+
+        if type == .tapDisabledByUserInput && IsSecureEventInputEnabled() {
+            stateLock.lock()
+            let shouldRecord = !disabledBySecureInput
+            disabledBySecureInput = true
+            stateLock.unlock()
+            cancelIfActive()
+            if shouldRecord {
+                EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: type)
+            }
+            scheduleSecureInputRecoveryIfNeeded()
+            return
+        }
+
+        CGEvent.tapEnable(tap: activeTap, enable: true)
+        clearSecureInputRecoveryState()
+        EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: type)
+        cancelIfActive()
+        if !CGEvent.tapIsEnabled(tap: activeTap) {
+            CFRunLoopStop(CFRunLoopGetCurrent())
+        }
+    }
+
     private func handle(type: CGEventType, event: CGEvent) -> Disposition {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: type)
-            cancelIfActive()
-            if let eventTap {
-                CGEvent.tapEnable(tap: eventTap, enable: true)
-            }
+            handleTapDisabled(type: type)
             return .pass
         }
 
@@ -409,9 +504,11 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         stateLock.lock()
         let mode = switcherMode
         stateLock.unlock()
-        var candidate = AppSwitcherSession(groups: listed.groups, mode: mode)
-        guard candidate.selectedWindow != nil else { return nil }
+        var candidate = listed.mode == mode
+            ? listed
+            : AppSwitcherSession(groups: listed.groups, mode: mode)
         candidate.selectInitialGroup(backwards: backwards)
+        guard candidate.selectedWindow != nil else { return nil }
         return candidate
     }
 
@@ -489,5 +586,150 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
             guard let self, self.isCurrentDelivery(revision) else { return }
             self.onSessionEnded?(window)
         }
+    }
+}
+
+// MARK: - Wake & Recovery
+
+nonisolated extension AppSwitcherService {
+
+    private func registerForWakeNotifications() {
+        stateLock.lock()
+        let alreadyRegistered = wakeObserver != nil
+        stateLock.unlock()
+        guard !alreadyRegistered else { return }
+
+        let observer = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleSystemWake()
+        }
+
+        stateLock.lock()
+        if running && wakeObserver == nil {
+            wakeObserver = observer
+            stateLock.unlock()
+        } else {
+            stateLock.unlock()
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    private func handleSystemWake() {
+        requestTapRecovery()
+        let task = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled else { return }
+            self?.requestTapRecovery()
+        }
+        stateLock.lock()
+        let previous = wakeRecoveryTask
+        let shouldKeep = wakeObserver != nil
+        if shouldKeep {
+            wakeRecoveryTask = task
+        }
+        stateLock.unlock()
+        previous?.cancel()
+        if !shouldKeep {
+            task.cancel()
+        }
+    }
+
+    private func removeWakeObserver() {
+        stateLock.lock()
+        let observer = wakeObserver
+        wakeObserver = nil
+        let wakeTask = wakeRecoveryTask
+        wakeRecoveryTask = nil
+        let secureTask = secureInputRecoveryTask
+        secureInputRecoveryTask = nil
+        secureInputRecoveryToken &+= 1
+        stateLock.unlock()
+
+        wakeTask?.cancel()
+        secureTask?.cancel()
+        if let observer {
+            NSWorkspace.shared.notificationCenter.removeObserver(observer)
+        }
+    }
+
+    private func requestTapRecovery() {
+        stateLock.lock()
+        let active = running
+        let shouldRestart = !active && wakeObserver != nil
+        let loop = active ? tapRunLoop : nil
+        stateLock.unlock()
+
+        if shouldRestart {
+            _ = start()
+            return
+        }
+        guard let loop else { return }
+
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [weak self] in
+            self?.reEnableIfNeeded()
+        }
+        CFRunLoopWakeUp(loop)
+    }
+
+    private func reEnableIfNeeded() {
+        stateLock.lock()
+        let tap = running ? eventTap : nil
+        stateLock.unlock()
+        guard let tap else { return }
+        guard !IsSecureEventInputEnabled() else { return }
+
+        clearSecureInputRecoveryState()
+
+        guard !CGEvent.tapIsEnabled(tap: tap) else { return }
+        CGEvent.tapEnable(tap: tap, enable: true)
+        if !CGEvent.tapIsEnabled(tap: tap) {
+            CFRunLoopStop(CFRunLoopGetCurrent())
+        }
+    }
+
+    private func scheduleSecureInputRecoveryIfNeeded() {
+        stateLock.lock()
+        guard running, disabledBySecureInput, secureInputRecoveryTask == nil else {
+            stateLock.unlock()
+            return
+        }
+        secureInputRecoveryToken &+= 1
+        let token = secureInputRecoveryToken
+        secureInputRecoveryTask = Task { [weak self] in
+            defer { self?.clearSecureInputRecoveryTask(token: token) }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let self, self.isWaitingOnSecureInput else { return }
+                guard !IsSecureEventInputEnabled() else { continue }
+                self.requestTapRecovery()
+            }
+        }
+        stateLock.unlock()
+    }
+
+    private var isWaitingOnSecureInput: Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return running && disabledBySecureInput
+    }
+
+    private func clearSecureInputRecoveryTask(token: UInt64) {
+        stateLock.lock()
+        if secureInputRecoveryToken == token {
+            secureInputRecoveryTask = nil
+        }
+        stateLock.unlock()
+    }
+
+    private func clearSecureInputRecoveryState() {
+        stateLock.lock()
+        disabledBySecureInput = false
+        let task = secureInputRecoveryTask
+        secureInputRecoveryTask = nil
+        secureInputRecoveryToken &+= 1
+        stateLock.unlock()
+        task?.cancel()
     }
 }

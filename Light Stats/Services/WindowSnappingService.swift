@@ -43,11 +43,22 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         }
     }
 
+    /// Carries an `AXUIElement` onto `placementQueue`; all AX reads/writes still serialize through `AXCommandQueue`.
+    private struct WindowBox: @unchecked Sendable {
+        let element: AXUIElement
+    }
+
+    private static let messagingTimeout: Float = 0.15
+
     private let logger = AppLogger(category: "WindowSnapping")
     private let engine = WindowPlacementEngine()
     private let nativeTiling = NativeWindowTilingService()
     private let visibility = WindowVisibilityService()
     private let targeting = WindowGestureTargeting()
+    private let placementQueue = DispatchQueue(
+        label: "com.lightstats.window-placement",
+        qos: .userInteractive
+    )
     private let stateLock = NSLock()
 
     private var configuration: SnapConfiguration = .default
@@ -167,12 +178,13 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         screen: SnapScreenGeometry? = nil,
         originFrame: CGRect? = nil
     ) {
-        AXCommandQueue.shared.async { [weak self] in
-            self?.performOnQueue(target, on: window, processID: processID, screen: screen, originFrame: originFrame)
+        let box = WindowBox(element: window)
+        placementQueue.async { [weak self] in
+            self?.performOnWorker(target, on: box.element, processID: processID, screen: screen, originFrame: originFrame)
         }
     }
 
-    private func performOnQueue(
+    private func performOnWorker(
         _ target: SnapTarget,
         on window: AXUIElement,
         processID: pid_t,
@@ -223,7 +235,9 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         guard let command = nativeCommand(for: target, configuration: currentConfiguration()) else {
             return false
         }
-        return nativeTiling.supports(command, processID: processID)
+        return AXCommandQueue.shared.sync(label: "snap.nativeSupports") {
+            nativeTiling.supports(command, processID: processID)
+        }
     }
 
     /// Frame a target will produce for a window, in Cocoa space, for the swipe gesture's preview.
@@ -283,16 +297,19 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
 
     func candidate(for window: AXUIElement, processID: pid_t) -> SnapWindowCandidate {
         let application = NSRunningApplication(processIdentifier: processID)
-        return SnapWindowCandidate(
-            role: AXElementReader.attribute(kAXRoleAttribute, from: window),
-            subrole: AXElementReader.attribute(kAXSubroleAttribute, from: window),
-            title: AXElementReader.attribute(kAXTitleAttribute, from: window),
-            bundleIdentifier: application?.bundleIdentifier,
-            executableName: application?.executableURL?.lastPathComponent,
-            frame: WindowFrameResolver.frame(of: window)?.frame,
-            isMinimized: isMinimized(window) == true,
-            isFullScreen: isFullScreen(window) == true
-        )
+        return AXCommandQueue.shared.sync(label: "snap.candidate") {
+            AXUIElementSetMessagingTimeout(window, Self.messagingTimeout)
+            return SnapWindowCandidate(
+                role: AXElementReader.attribute(kAXRoleAttribute, from: window),
+                subrole: AXElementReader.attribute(kAXSubroleAttribute, from: window),
+                title: AXElementReader.attribute(kAXTitleAttribute, from: window),
+                bundleIdentifier: application?.bundleIdentifier,
+                executableName: application?.executableURL?.lastPathComponent,
+                frame: WindowFrameResolver.frame(of: window)?.frame,
+                isMinimized: isMinimized(window) == true,
+                isFullScreen: isFullScreen(window) == true
+            )
+        }
     }
 
     /// Hides or restores applications. No Accessibility permission, no window, no geometry.
@@ -414,9 +431,15 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         configuration: SnapConfiguration,
         preferredSize: CGSize?
     ) -> WindowPlacementEngine.Outcome {
-        guard nativeTiling.supports(command, processID: processID),
-              let before = WindowFrameResolver.frame(of: window)?.frame,
-              nativeTiling.perform(command, processID: processID) else {
+        let before = AXCommandQueue.shared.sync(label: "snap.native") { () -> CGRect? in
+            guard nativeTiling.supports(command, processID: processID),
+                  let frame = WindowFrameResolver.frame(of: window)?.frame,
+                  nativeTiling.perform(command, processID: processID) else {
+                return nil
+            }
+            return frame
+        }
+        guard let before else {
             return engine.place(
                 WindowPlacementEngine.Request(
                     target: target,
@@ -451,19 +474,20 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         stateLock.lock()
         let revision = placementRevision
         stateLock.unlock()
+        let box = WindowBox(element: window)
         Task.detached(priority: .userInitiated) { [weak self] in
             try? await Task.sleep(nanoseconds: 600_000_000)
-            AXCommandQueue.shared.async { [weak self] in
-                guard let self else { return }
-                self.confirmNativeOnQueue(
-                    target, window: window, before: before, processID: processID,
+            guard let self else { return }
+            self.placementQueue.async { [weak self] in
+                self?.confirmNativeOnWorker(
+                    target, window: box.element, before: before, processID: processID,
                     configuration: configuration, preferredSize: preferredSize, revision: revision
                 )
             }
         }
     }
 
-    private func confirmNativeOnQueue(
+    private func confirmNativeOnWorker(
         _ target: SnapTarget, window: AXUIElement, before: CGRect, processID: pid_t,
         configuration: SnapConfiguration, preferredSize: CGSize?, revision: UInt64
     ) {
@@ -502,28 +526,30 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
     /// Whether the target can be performed on this window at all. Menu validation reads this, so it
     /// must stay cheap and must not move anything.
     func canPlace(_ target: SnapTarget, on window: AXUIElement, processID: pid_t) -> Bool {
-        guard isFullScreen(window) != true else { return false }
+        AXCommandQueue.shared.sync(label: "snap.canPlace") {
+            guard isFullScreen(window) != true else { return false }
 
-        switch target {
-        case .action(.restore):
-            guard let key = windowKey(for: window),
-                  let current = WindowFrameResolver.frame(of: window)?.frame else { return false }
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return history.canRestore(key: key, currentFrame: current)
-        case .action(.minimize):
-            return isMinimized(window) != true
-        case .action(.nextDisplay), .action(.previousDisplay):
-            return ScreenGeometryProvider.cachedScreens().count > 1
-        case .visibility:
-            return true
-        case .region, .action:
-            guard isMinimized(window) != true else { return false }
-            if let command = nativeCommand(for: target, configuration: currentConfiguration()),
-               nativeTiling.supports(command, processID: processID) {
+            switch target {
+            case .action(.restore):
+                guard let key = windowKey(for: window),
+                      let current = WindowFrameResolver.frame(of: window)?.frame else { return false }
+                stateLock.lock()
+                defer { stateLock.unlock() }
+                return history.canRestore(key: key, currentFrame: current)
+            case .action(.minimize):
+                return isMinimized(window) != true
+            case .action(.nextDisplay), .action(.previousDisplay):
+                return ScreenGeometryProvider.cachedScreens().count > 1
+            case .visibility:
                 return true
+            case .region, .action:
+                guard isMinimized(window) != true else { return false }
+                if let command = nativeCommand(for: target, configuration: currentConfiguration()),
+                   nativeTiling.supports(command, processID: processID) {
+                    return true
+                }
+                return WindowFrameResolver.isSettable(window)
             }
-            return WindowFrameResolver.isSettable(window)
         }
     }
 
@@ -554,35 +580,47 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
     /// Falls back through focused → main → first usable window, because the menu bar icon acts on an
     /// app that is not frontmost, where neither of the first two is guaranteed to resolve.
     func focusedWindow(forApplication processID: pid_t) -> AXUIElement? {
-        let application = AXUIElementCreateApplication(processID)
-        if let focused: AXUIElement = AXElementReader.attribute(kAXFocusedWindowAttribute, from: application),
-           rejection(for: focused, processID: processID) == nil {
-            return focused
+        AXCommandQueue.shared.sync(label: "snap.focusedWindow") {
+            let application = AXUIElementCreateApplication(processID)
+            AXUIElementSetMessagingTimeout(application, Self.messagingTimeout)
+            if let focused: AXUIElement = AXElementReader.attribute(kAXFocusedWindowAttribute, from: application),
+               rejection(for: focused, processID: processID) == nil {
+                return focused
+            }
+            if let main: AXUIElement = AXElementReader.attribute(kAXMainWindowAttribute, from: application),
+               rejection(for: main, processID: processID) == nil {
+                return main
+            }
+            let windows = AXElementReader.elements(kAXWindowsAttribute, from: application)
+            return windows.first { rejection(for: $0, processID: processID) == nil }
         }
-        if let main: AXUIElement = AXElementReader.attribute(kAXMainWindowAttribute, from: application),
-           rejection(for: main, processID: processID) == nil {
-            return main
-        }
-        let windows = AXElementReader.elements(kAXWindowsAttribute, from: application)
-        return windows.first { rejection(for: $0, processID: processID) == nil }
     }
 
     /// Every window of an application that the engine is willing to touch, in AX order.
     func eligibleWindows(forApplication processID: pid_t) -> [AXUIElement] {
-        let application = AXUIElementCreateApplication(processID)
-        return AXElementReader
-            .elements(kAXWindowsAttribute, from: application)
-            .filter { rejection(for: $0, processID: processID) == nil }
+        AXCommandQueue.shared.sync(label: "snap.eligibleWindows") {
+            let application = AXUIElementCreateApplication(processID)
+            AXUIElementSetMessagingTimeout(application, Self.messagingTimeout)
+            return AXElementReader
+                .elements(kAXWindowsAttribute, from: application)
+                .filter { rejection(for: $0, processID: processID) == nil }
+        }
     }
 
     // MARK: - Window attributes
 
     private func isFullScreen(_ window: AXUIElement) -> Bool? {
-        AXElementReader.attribute(fullScreenAttribute, from: window)
+        AXCommandQueue.shared.sync(label: "snap.isFullScreen") {
+            AXUIElementSetMessagingTimeout(window, Self.messagingTimeout)
+            return AXElementReader.attribute(fullScreenAttribute, from: window)
+        }
     }
 
     private func isMinimized(_ window: AXUIElement) -> Bool? {
-        AXElementReader.attribute(kAXMinimizedAttribute, from: window)
+        AXCommandQueue.shared.sync(label: "snap.isMinimized") {
+            AXUIElementSetMessagingTimeout(window, Self.messagingTimeout)
+            return AXElementReader.attribute(kAXMinimizedAttribute, from: window)
+        }
     }
 
     private func processIdentifier(of window: AXUIElement) -> pid_t? {
@@ -595,8 +633,11 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
     }
 
     private var fullScreenAttribute: String { "AXFullScreen" }
+}
 
-    // MARK: - Diagnostics and feedback
+// MARK: - Diagnostics and feedback
+
+nonisolated extension WindowSnappingService {
 
     private func recordRequest(_ target: SnapTarget, zone: SnapGestureZone? = nil) {
         var fields = ["snapTarget": target.diagnosticName]

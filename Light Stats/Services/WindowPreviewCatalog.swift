@@ -35,7 +35,8 @@ nonisolated enum WindowPreviewCatalog {
             let accessibility = WindowListService.windows(
                 forApplication: app.processIdentifier,
                 userExclusions: exclusions,
-                serverWindows: entries
+                serverWindows: entries,
+                priority: .background
             )
             let items = WindowPreviewMerge.items(
                 accessibility: accessibility,

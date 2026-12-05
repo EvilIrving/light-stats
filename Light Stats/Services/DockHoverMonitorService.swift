@@ -236,11 +236,45 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
            time - previous.time < 0.25 {
             return (previous.target, previous.band)
         }
+        if let rejectedBand = fastRejectBand(at: point) {
+            stateLock.lock()
+            previousProbe = (point, nil, rejectedBand, time)
+            stateLock.unlock()
+            return (nil, rejectedBand)
+        }
         let result = AXCommandQueue.shared.sync { dockProbe(point) }
         stateLock.lock()
         previousProbe = result.map { (point, $0.target, $0.band, time) }
         stateLock.unlock()
         return result
+    }
+
+    /// Pure-math gate checked before touching `AXCommandQueue`. Returns the rejected band when the
+    /// pointer is clearly outside any possible Dock region (the reserved Dock band when visible, or
+    /// the auto-hidden proximity strip when `visibleFrame` reserves nothing).
+    private func fastRejectBand(at point: CGPoint) -> CGRect? {
+        guard !ScreenGeometryProvider.cachedScreens().isEmpty,
+              let screen = screenContaining(cocoaPoint: point) else {
+            return nil
+        }
+        let orientation = Self.dockOrientation()
+        let reserved = DockGeometry.band(
+            screen: screen.frame,
+            visibleFrame: screen.visibleFrame,
+            orientation: orientation,
+            fallbackDockFrame: nil
+        )
+        let gateBand = reserved.isEmpty
+            ? DockGeometry.proximityBand(
+                screen: screen.frame,
+                visibleFrame: screen.visibleFrame,
+                orientation: orientation
+            )
+            : reserved
+        guard !DockGeometry.isWithinDock(point, band: gateBand, slack: dockSlack) else {
+            return nil
+        }
+        return gateBand
     }
 
     private func resolveExit() {
@@ -275,21 +309,29 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
     private func probeSystemDock(at point: CGPoint) -> (target: DockHoverTarget?, band: CGRect)? {
         guard let screen = screenContaining(cocoaPoint: point) else { return nil }
         let orientation = Self.dockOrientation()
-        // Cheap gate first, and it has to be a superset: an auto-hidden Dock reserves nothing, so the
-        // reserved band is empty and the Dock's own rectangle is the only thing that can answer.
-        let proximity = DockGeometry.proximityBand(
-            screen: screen.frame, visibleFrame: screen.visibleFrame, orientation: orientation
-        )
-        guard DockGeometry.isWithinDock(point, band: proximity, slack: dockSlack) else {
-            return (nil, proximity)
-        }
-        let dockFrame = dockAccessibilityFrame()
-        let band = DockGeometry.band(
+        let reserved = DockGeometry.band(
             screen: screen.frame,
             visibleFrame: screen.visibleFrame,
             orientation: orientation,
-            fallbackDockFrame: dockFrame
+            fallbackDockFrame: nil
         )
+        let band: CGRect
+        if !reserved.isEmpty {
+            band = reserved
+        } else {
+            let proximity = DockGeometry.proximityBand(
+                screen: screen.frame, visibleFrame: screen.visibleFrame, orientation: orientation
+            )
+            guard DockGeometry.isWithinDock(point, band: proximity, slack: dockSlack) else {
+                return (nil, proximity)
+            }
+            band = DockGeometry.band(
+                screen: screen.frame,
+                visibleFrame: screen.visibleFrame,
+                orientation: orientation,
+                fallbackDockFrame: dockAccessibilityFrame()
+            )
+        }
         guard !band.isEmpty else { return nil }
 
         // Outside the Dock band there is nothing to resolve, and no reason to walk the AX tree.
@@ -329,8 +371,10 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
         // One of our own panels can sit inside the Dock band. Asking Accessibility about it would be
         // answered on this thread, where AppKit's Accessibility entry points may not run.
         guard !OwnSurfaceHitTest.wouldResolveOwnUI(at: axPoint) else { return nil }
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.08)
         guard AXUIElementCopyElementAtPosition(
-            AXUIElementCreateSystemWide(),
+            system,
             Float(axPoint.x),
             Float(axPoint.y),
             &element
@@ -338,11 +382,12 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
             return nil
         }
 
+        guard let dockPID = Self.dockProcessIdentifier() else { return nil }
         var current: AXUIElement? = element
         for _ in 0..<6 {
             guard let candidate = current else { return nil }
+            AXUIElementSetMessagingTimeout(candidate, 0.08)
             guard let processID = AXElementReader.processIdentifier(of: candidate),
-                  let dockPID = Self.dockProcessIdentifier(),
                   processID == dockPID else {
                 // Climbed out of the Dock process — this is not a Dock icon at all.
                 return nil
@@ -395,12 +440,14 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
     private func dockAccessibilityFrame() -> CGRect? {
         guard let dockPID = Self.dockProcessIdentifier() else { return nil }
         let dock = AXUIElementCreateApplication(dockPID)
+        AXUIElementSetMessagingTimeout(dock, 0.08)
         guard let list: AXUIElement = firstElement(in: dock, matching: { element in
             let role: String? = AXElementReader.attribute(kAXRoleAttribute, from: element)
             return role == "AXList"
         }) else {
             return nil
         }
+        AXUIElementSetMessagingTimeout(list, 0.08)
         guard let axFrame = AXElementReader.frame(of: list) else { return nil }
         return ScreenGeometryProvider.toCocoa(axFrame)
     }
@@ -411,6 +458,7 @@ nonisolated final class DockHoverMonitorService: DockHoverMonitoring, @unchecked
         while !queue.isEmpty, visited < 200 {
             let element = queue.removeFirst()
             visited += 1
+            AXUIElementSetMessagingTimeout(element, 0.08)
             if predicate(element) { return element }
             queue.append(contentsOf: AXElementReader.elements(kAXChildrenAttribute, from: element))
         }

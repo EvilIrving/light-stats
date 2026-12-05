@@ -26,6 +26,7 @@ final class DockClickService {
 
     private let logger = AppLogger(category: "DockClick")
     private let minimizeService: WindowMinimizeService
+    private let actionQueue = DispatchQueue(label: "com.lightstats.dock-click-action", qos: .userInteractive)
 
     private var monitors: [Any] = []
     private var configuration: SnapConfiguration = .default
@@ -39,6 +40,7 @@ final class DockClickService {
     private var upPoint: CGPoint?
     private var upAt: TimeInterval = 0
     private var lastAction: DockClickMoment?
+    private var inFlightProcessIDs: Set<pid_t> = []
 
     init(minimizeService: WindowMinimizeService = WindowMinimizeService()) {
         self.minimizeService = minimizeService
@@ -162,12 +164,14 @@ final class DockClickService {
         }
         let processID = application?.processIdentifier ?? 0
         let minimizeService = self.minimizeService
+        guard processID != 0,
+              processID != ProcessInfo.processInfo.processIdentifier,
+              minimizeService.recordExists(for: processID) || (application?.isActive ?? false) else {
+            reset()
+            return
+        }
         AXCommandQueue.shared.async { [weak self] in
-            let facts = processID == 0
-                ? WindowMinimizeService.WindowFacts(
-                    hasVisibleWindows: false, hasCollapsibleWindows: false, hasMinimizedWindows: false, focusedTitle: nil
-                )
-                : minimizeService.windowFacts(processID: processID)
+            let facts = minimizeService.windowFacts(processID: processID)
             Task { @MainActor [weak self] in
                 guard let self, self.clickGeneration == generation, self.gesture.isPending else { return }
                 self.pendingFacts = facts
@@ -201,7 +205,8 @@ final class DockClickService {
         self.pendingCandidate = nil
         self.pendingFacts = nil
 
-        guard !DockClickPolicy.isRepeat(since: lastAction, processID: candidate.processID, at: now) else {
+        guard !inFlightProcessIDs.contains(candidate.processID),
+              !DockClickPolicy.isRepeat(since: lastAction, processID: candidate.processID, at: now) else {
             return
         }
         let collapsedByUs = minimizeService.recordExists(for: candidate.processID)
@@ -229,11 +234,12 @@ final class DockClickService {
         facts: WindowMinimizeService.WindowFacts,
         now: TimeInterval
     ) {
+        inFlightProcessIDs.insert(processID)
         let minimizeService = self.minimizeService
-        AXCommandQueue.shared.async {
+        actionQueue.async { [weak self] in
             let outcome = collapse
                 ? minimizeService.collapse(processID: processID, facts: facts)
-                : minimizeService.restore(processID: processID)
+                : AXCommandQueue.shared.sync { minimizeService.restore(processID: processID) }
             Task { @MainActor [weak self] in
                 self?.finish(collapse: collapse, outcome: outcome, candidate: candidate, startedAt: now)
             }
@@ -246,6 +252,7 @@ final class DockClickService {
         candidate: DockClickCandidate,
         startedAt: TimeInterval
     ) {
+        inFlightProcessIDs.remove(candidate.processID)
         let duration = ProcessInfo.processInfo.systemUptime - startedAt
         let fields: [String: String] = [
             "app": candidate.bundleIdentifier ?? candidate.name,
@@ -293,14 +300,17 @@ final class DockClickService {
         // is answered on this thread, where AppKit's Accessibility entry points may not run.
         guard !OwnSurfaceHitTest.wouldResolveOwnUI(at: point) else { return nil }
         var element: AXUIElement?
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.08)
         guard AXUIElementCopyElementAtPosition(
-            AXUIElementCreateSystemWide(),
+            system,
             Float(point.x),
             Float(point.y),
             &element
         ) == .success, let element, let item = dockItem(from: element) else {
             return nil
         }
+        AXUIElementSetMessagingTimeout(item, 0.08)
         guard let url = dockItemURL(item),
               let bundleIdentifier = Bundle(url: url)?.bundleIdentifier else { return nil }
         let title: String? = AXElementReader.attribute(kAXTitleAttribute, from: item)
@@ -321,6 +331,7 @@ final class DockClickService {
         var current: AXUIElement? = element
         for _ in 0..<6 {
             guard let candidate = current else { return nil }
+            AXUIElementSetMessagingTimeout(candidate, 0.08)
             guard AXElementReader.processIdentifier(of: candidate) == dockPID else { return nil }
             let subrole: String? = AXElementReader.attribute(kAXSubroleAttribute, from: candidate)
             if subrole == "AXApplicationDockItem" { return candidate }

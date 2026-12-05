@@ -30,13 +30,17 @@ nonisolated struct ResolvedWindowFrame: Hashable, Sendable {
 nonisolated enum WindowFrameResolver {
 
     private static let logger = AppLogger(category: "WindowFrame")
+    private static let messagingTimeout: Float = 0.08
+    private static let enhancedUITimeout: Float = 0.15
 
     static func frame(
         of element: AXUIElement,
         hint: CGRect? = nil,
         title: String? = nil
     ) -> ResolvedWindowFrame? {
-        AXCommandQueue.shared.sync { resolve(of: element, hint: hint, title: title) }
+        AXCommandQueue.shared.sync(label: "frame.resolve") {
+            resolve(of: element, hint: hint, title: title)
+        }
     }
 
     private static func resolve(
@@ -44,18 +48,22 @@ nonisolated enum WindowFrameResolver {
         hint: CGRect?,
         title: String?
     ) -> ResolvedWindowFrame? {
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
         if let frame = frameFromAttributes(of: element) {
             return ResolvedWindowFrame(frame: frame, source: "ax")
         }
         if let window = nearestWindowElement(from: element),
-           !CFEqual(window, element),
-           let frame = frameFromAttributes(of: window) {
-            return ResolvedWindowFrame(frame: frame, source: "ax-window")
+           !CFEqual(window, element) {
+            AXUIElementSetMessagingTimeout(window, messagingTimeout)
+            if let frame = frameFromAttributes(of: window) {
+                return ResolvedWindowFrame(frame: frame, source: "ax-window")
+            }
         }
-        if let frame = frameFromWindowServer(of: element) {
+        let windowID = windowNumber(of: element)
+        if let frame = frameFromWindowServer(windowID: windowID) {
             return ResolvedWindowFrame(frame: frame, source: "window-server")
         }
-        if let frame = frameFromWindowList(element: element, hint: hint, title: title) {
+        if let frame = frameFromWindowList(element: element, windowID: windowID, hint: hint, title: title) {
             return ResolvedWindowFrame(frame: frame, source: "window-list")
         }
         logger.debug("No frame path resolved for element")
@@ -70,8 +78,9 @@ nonisolated enum WindowFrameResolver {
 
     /// Whether an element will accept a write to its frame.
     static func isSettable(_ element: AXUIElement) -> Bool {
-        AXCommandQueue.shared.sync {
-            AXElementReader.isSettable(kAXPositionAttribute, of: element)
+        AXCommandQueue.shared.sync(label: "frame.isSettable") {
+            AXUIElementSetMessagingTimeout(element, messagingTimeout)
+            return AXElementReader.isSettable(kAXPositionAttribute, of: element)
                 || AXElementReader.isSettable(kAXSizeAttribute, of: element)
         }
     }
@@ -79,7 +88,8 @@ nonisolated enum WindowFrameResolver {
     /// The window's `CGWindowID`, when it exposes one. Most apps return 0, which is why every
     /// caller has to have a next step.
     static func windowNumber(of element: AXUIElement) -> CGWindowID? {
-        AXCommandQueue.shared.sync {
+        AXCommandQueue.shared.sync(label: "frame.windowNumber") {
+            AXUIElementSetMessagingTimeout(element, messagingTimeout)
             let number: Int? = AXElementReader.attribute(windowNumberAttribute, from: element)
             guard let number, number > 0 else { return nil }
             return CGWindowID(number)
@@ -89,12 +99,15 @@ nonisolated enum WindowFrameResolver {
     // MARK: - Fallbacks
 
     private static func nearestWindowElement(from element: AXUIElement) -> AXUIElement? {
+        AXUIElementSetMessagingTimeout(element, messagingTimeout)
         if let window: AXUIElement = AXElementReader.attribute(kAXWindowAttribute, from: element) {
+            AXUIElementSetMessagingTimeout(window, messagingTimeout)
             return window
         }
         var current: AXUIElement? = element
         for _ in 0..<8 {
             guard let candidate = current else { return nil }
+            AXUIElementSetMessagingTimeout(candidate, messagingTimeout)
             let role: String? = AXElementReader.attribute(kAXRoleAttribute, from: candidate)
             if role == kAXWindowRole as String { return candidate }
             current = AXElementReader.attribute(kAXParentAttribute, from: candidate)
@@ -103,21 +116,26 @@ nonisolated enum WindowFrameResolver {
     }
 
     /// WindowServer lookup by window id. Cheapest and most precise when the id is available.
-    private static func frameFromWindowServer(of element: AXUIElement) -> CGRect? {
-        guard let windowID = windowNumber(of: element) else { return nil }
+    private static func frameFromWindowServer(windowID: CGWindowID?) -> CGRect? {
+        guard let windowID else { return nil }
         guard let info = WindowServerInventory.info(for: windowID) else { return nil }
         return usable(info.bounds)
     }
 
     /// Last resort: match a window by owner pid, guided by the title and by where the window is
     /// believed to be. Without a hint this would happily return a different window of the same app.
-    private static func frameFromWindowList(element: AXUIElement, hint: CGRect?, title: String?) -> CGRect? {
+    private static func frameFromWindowList(
+        element: AXUIElement,
+        windowID: CGWindowID?,
+        hint: CGRect?,
+        title: String?
+    ) -> CGRect? {
         guard let processID = AXElementReader.processIdentifier(of: element) else { return nil }
         guard let entry = WindowServerInventory.bestMatch(
             processID: processID,
             title: title,
             hint: hint,
-            excluding: windowNumber(of: element)
+            excluding: windowID
         ) else {
             return nil
         }
@@ -138,6 +156,7 @@ nonisolated enum WindowFrameResolver {
     /// the *target* application, so it has to be applied per app, lazily, once.
     static func enableEnhancedUserInterface(for processID: pid_t) {
         let application = AXUIElementCreateApplication(processID)
+        AXUIElementSetMessagingTimeout(application, enhancedUITimeout)
         let result = AXUIElementSetAttributeValue(
             application,
             "AXEnhancedUserInterface" as CFString,
