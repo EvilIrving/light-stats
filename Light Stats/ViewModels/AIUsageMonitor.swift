@@ -1,42 +1,7 @@
-//
-//  AIUsageMonitor.swift
-//  Light Stats
-//
-//  Created on 2026/06/10.
-//
-//  Logic chain — AI usage refresh lifecycle:
-//
-//  ┌─ App launch ─────────────────────────────────────────────┐
-//  │  start() → reconfigureTimer(fetchNow: false)             │
-//  │  Timer armed, NO fetch.  Avoids Keychain prompt at boot. │
-//  └──────────────────────────────────────────────────────────┘
-//                           │
-//  ┌─ Popover opens ──────────────────────────────────────────┐
-//  │  AppDelegate.togglePanel() → refreshIfStale()            │
-//  │  If last success > 60s ago → refreshAll()                │
-//  │  This is the FIRST fetch for each enabled provider.      │
-//  └──────────────────────────────────────────────────────────┘
-//                           │
-//  ┌─ Periodic timer (AppConfig.aiUsageRefreshInterval) ───────┐
-//  │  refreshAll() → refresh(provider) for each enabled       │
-//  │  Dedup: skips providers already in-flight.               │
-//  └──────────────────────────────────────────────────────────┘
-//                           │
-//  ┌─ Manual retry ───────────────────────────────────────────┐
-//  │  retry(provider) → resetCredentialCache() → refresh()    │
-//  └──────────────────────────────────────────────────────────┘
-//                           │
-//  ┌─ Provider dispatch ──────────────────────────────────────┐
-//  │  UsageProviderRegistry.fetch(id)                         │
-//  └──────────────────────────────────────────────────────────┘
-//
-
 import Foundation
 import Combine
 import os
 
-/// Polls AI subscription usage on its own timer, independent from SystemMonitor.
-/// When all provider toggles are off, no timer exists and no requests are made.
 @MainActor
 final class AIUsageMonitor: ObservableObject {
 
@@ -49,29 +14,25 @@ final class AIUsageMonitor: ObservableObject {
     private var cancellables = Set<AnyCancellable>()
     private var requestIDs: [AIProvider: UUID] = [:]
     private var inFlight: Set<AIProvider> = []
-    private var lastSuccessAt: [AIProvider: Date] = [:]
+    private var knownEnabledProviders: Set<AIProvider> = []
+    private var circuitBreaker = AIUsageCircuitBreakerPolicy()
     private let settings = SettingsManager.shared
     private static let log = AppLogger(category: "AIUsageMonitor")
 
-    /// Refresh triggered by popover opening only if data is older than this
     private let popoverStaleThreshold: TimeInterval = 60
 
     private init() {}
 
-    // MARK: - Lifecycle
-
-    func start() {
-        // A settings change (user just toggled a provider on) is user-initiated,
-        // so fetching immediately is expected.
+    func start(fetchImmediately: Bool = false) {
         settings.$enabledAIProviders
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.reconfigureTimer(fetchNow: true)
+                self?.reconfigureTimer(fetchStaleProvidersNow: true)
             }
             .store(in: &cancellables)
 
-        reconfigureTimer(fetchNow: false)
+        reconfigureTimer(fetchStaleProvidersNow: fetchImmediately)
     }
 
     func stop() {
@@ -79,21 +40,22 @@ final class AIUsageMonitor: ObservableObject {
         timer = nil
     }
 
-    /// Called when the popover opens: refresh immediately if data is stale,
-    /// without hammering the API on rapid open/close.
     func refreshIfStale() {
         let now = Date()
-        let needsRefresh = enabledProviders.contains { provider in
-            guard let last = lastSuccessAt[provider] else { return true }
-            return now.timeIntervalSince(last) > popoverStaleThreshold
-        }
-        if needsRefresh {
-            refreshAll()
+        for provider in enabledProviders {
+            guard circuitBreaker.shouldRefresh(
+                provider,
+                at: now,
+                staleThreshold: popoverStaleThreshold,
+                trigger: .popoverOpen
+            ) else { continue }
+            refresh(provider)
         }
     }
 
     func retry(_ provider: AIProvider) {
         guard enabledProviders.contains(provider) else { return }
+        circuitBreaker.reset(provider)
         UsageProviderRegistry.resetCredentialCache(provider)
         refresh(provider)
     }
@@ -102,7 +64,7 @@ final class AIUsageMonitor: ObservableObject {
         requestIDs[provider] = nil
         inFlight.remove(provider)
         refreshingProviders.remove(provider)
-        lastSuccessAt[provider] = nil
+        circuitBreaker.reset(provider)
         UsageProviderRegistry.resetCredentialCache(provider)
         setState(hasToken ? .idle : .error(.credentialsMissing), for: provider)
         if hasToken, enabledProviders.contains(provider) {
@@ -114,30 +76,50 @@ final class AIUsageMonitor: ObservableObject {
         states[provider] ?? .idle
     }
 
-    // MARK: - Private
-
     private var enabledProviders: [AIProvider] {
         AIUsageCatalog.providers.map(\.id).filter { settings.isAIProviderEnabled($0) }
     }
 
-    private func reconfigureTimer(fetchNow: Bool) {
+    private func reconfigureTimer(fetchStaleProvidersNow: Bool) {
         timer?.invalidate()
         timer = nil
 
-        guard !enabledProviders.isEmpty else { return }
+        let enabled = enabledProviders
+        let enabledSet = Set(enabled)
+        let disabledProviders = Set(requestIDs.keys).union(inFlight).union(knownEnabledProviders).subtracting(enabledSet)
+        for provider in disabledProviders {
+            requestIDs[provider] = nil
+            inFlight.remove(provider)
+            refreshingProviders.remove(provider)
+            circuitBreaker.reset(provider)
+        }
+        let newlyEnabled = enabledSet.subtracting(knownEnabledProviders)
+        for provider in newlyEnabled {
+            circuitBreaker.reset(provider)
+        }
+        knownEnabledProviders = enabledSet
+        circuitBreaker.prune(keeping: enabledSet)
+        guard !enabled.isEmpty else { return }
 
         timer = Timer.scheduledTimer(withTimeInterval: AppConfig.aiUsageRefreshInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshAll()
+                self?.refreshEligible(trigger: .timer)
             }
         }
-        if fetchNow {
-            refreshAll()
+        if fetchStaleProvidersNow {
+            refreshEligible(trigger: .popoverOpen)
         }
     }
 
-    private func refreshAll() {
+    private func refreshEligible(trigger: AIUsageCircuitBreakerPolicy.RefreshTrigger) {
+        let now = Date()
         for provider in enabledProviders {
+            guard circuitBreaker.shouldRefresh(
+                provider,
+                at: now,
+                staleThreshold: popoverStaleThreshold,
+                trigger: trigger
+            ) else { continue }
             refresh(provider)
         }
     }
@@ -159,9 +141,6 @@ final class AIUsageMonitor: ObservableObject {
             } catch let error as AIUsageError {
                 result = .failure(error)
             } catch {
-                // Anything that is not an AIUsageError still has to reach the
-                // journal with its own text: `.network` is what the panel shows,
-                // but collapsing the cause into it is how a real one goes unseen.
                 Self.log.notice("\(provider.rawValue) fetch failed: \(error)")
                 result = .failure(.network)
             }
@@ -179,11 +158,21 @@ final class AIUsageMonitor: ObservableObject {
         var nextRefreshing = refreshingProviders
         nextRefreshing.remove(provider)
         refreshingProviders = nextRefreshing
+        guard enabledProviders.contains(provider) else { return }
 
         let newState: ProviderFetchState
         switch result {
         case .success(let snapshot):
-            lastSuccessAt[provider] = snapshot.fetchedAt
+            let transition = circuitBreaker.recordSuccess(for: provider, at: snapshot.fetchedAt)
+            if transition == .recovered {
+                DiagnosticLogService.recordState(
+                    level: .info,
+                    category: "ai.usage",
+                    action: "circuitRecovered",
+                    identity: provider.rawValue,
+                    fields: ["provider": .publicValue(provider.rawValue)]
+                )
+            }
             let windows = snapshot.windows.map {
                 "\($0.label)|usedPercent=\($0.usedPercent)|resetsAt=\($0.resetsAt?.timeIntervalSince1970.description ?? "unavailable")"
             }.joined(separator: ";")
@@ -210,6 +199,19 @@ final class AIUsageMonitor: ObservableObject {
             )
             newState = .loaded(snapshot)
         case .failure(let error):
+            let transition = circuitBreaker.recordFailure(for: provider, error: error, at: Date())
+            if transition == .tripped {
+                DiagnosticLogService.recordState(
+                    level: .warning,
+                    category: "ai.usage",
+                    action: "circuitTripped",
+                    identity: provider.rawValue,
+                    fields: [
+                        "provider": .publicValue(provider.rawValue),
+                        "reason": .publicValue(error.logDescription)
+                    ]
+                )
+            }
             DiagnosticLogService.recordProbe(
                 component: "AIUsageMonitor",
                 operation: "providerUsage",

@@ -51,11 +51,16 @@ macOS 14+ · Swift 5.9+ · SwiftUI + AppKit · `LSUIElement = YES`
 ```
 Light Stats/
 ├── LightStatsApp.swift              # @main, Settings scene
-├── AppDelegate.swift                # NSStatusItem + popover lifecycle
-├── AppDelegate+WindowMenu.swift     # Menu-bar window-control status item
-├── AppDelegate+PanelDiagnostics.swift # Launch + popover-close journal records
-├── PanelAnchor.swift                # Popover attached under status item vs at pointer
+├── AppDelegate.swift                # NSStatusItem, core monitoring, RuntimeFeatureRegistry bootstrap
+├── AppDelegate+AppEvents.swift      # Workspace, display, cleaning-mode, and file-panel event forwarding
 ├── AppDelegate+Termination.swift    # Instant-quit + update-replace handoff
+├── PopoverPanelController.swift     # KeyablePanel lifecycle, outside-click/resignKey dismiss, sheet safety, close diagnostics
+├── PanelAnchor.swift                # Popover attached under status item vs at pointer
+├── WindowManagementCoordinator.swift # Self-contained RuntimeFeature owning optional window management
+├── WindowManagementCoordinator+Menu.swift # Menu-bar window-control status item
+├── WindowManagementCoordinator+Snap.swift # Shortcuts, gestures, drag snapping, footprint preview, island, Dock click
+├── WindowManagementCoordinator+Preview.swift # Thumbnails, Dock hover previews, ⌘Tab switcher
+├── OptionalRuntimeFeatures.swift    # RuntimeFeature adapters (scroll, find mouse, input source, cleanup hotkey, Finder, keep awake, DDC)
 ├── Models/                          # Pure data structs; no logic, no imports
 │   ├── CPUInfo.swift
 │   ├── GPUInfo.swift
@@ -118,6 +123,7 @@ Light Stats/
 │   ├── DiagnosticReportService.swift # User-exported support ZIP + fresh hardware probes
 │   ├── PerformanceLogService.swift  # Separate opt-in product resource recording
 │   ├── ActivationPolicyService.swift # Dock/⌘Tab while one of our real windows is open
+│   ├── RuntimeFeatureRegistry.swift # Optional subsystem lifecycle, RuntimeFeatureHealth, ref-counted suspension, workspace/display fan-out
 │   ├── ProcessService.swift         # Native footprint sampling + identity-checked process control
 │   ├── ProcessSampler.swift         # All-PID footprint snapshot; unavailable is never RSS
 │   ├── ProcessArgumentReader.swift  # KERN_PROCARGS2 argv reader & display hints for interpreters
@@ -234,6 +240,7 @@ Light Stats/
 │       ├── UsageProviding.swift     # Compile-time provider protocol
 │       ├── UsageProviderRegistry.swift
 │       ├── UsageHTTPClient.swift
+│       ├── AIUsageCircuitBreakerPolicy.swift # Per-provider staleness and failure-isolation circuit breaker
 │       ├── JSONValueReader.swift    # Loose number/date reads shared by providers
 │       ├── PTYProbe.swift           # Reusable PTY capture engine (Claude/Codex CLI scrape)
 │       ├── KeychainCredentialReader.swift # `security` CLI Keychain read (no auth dialog)
@@ -343,8 +350,10 @@ Light Stats/
 ```
 
 Repo-root companions: `FinderMenu/` (shared models + IPC) and `FinderMenuExtension/` (FinderSync).
-Window management also has `AppDelegate+WindowSnap.swift`, which wires the drag monitor, the
-footprint preview, and the island together.
+Optional subsystems register with `RuntimeFeatureRegistry` (`WindowManagementCoordinator` plus its
+`+Menu`/`+Snap`/`+Preview` extensions, and the adapters in `OptionalRuntimeFeatures.swift`) while
+`PopoverPanelController` owns the popover panel, keeping `AppDelegate` focused on core monitoring
+and status-item chrome.
 
 Dependency direction:
 
@@ -396,7 +405,7 @@ actor ExitNodeService {
 }
 
 // Shape C: @MainActor lifecycle service — owns a CGEventTap / AX session with
-// explicit start()/stop(). Used by every opt-in "extra tool" so AppDelegate can
+// explicit start()/stop(). Used by every opt-in "extra tool" so its RuntimeFeature can
 // install the tap only when its switch is on and tear it down the moment it is off.
 @MainActor final class ScrollDirectionService: ScrollReversing {
     private(set) var isRunning: Bool
@@ -414,16 +423,18 @@ They are forbidden from importing ViewModels or Views.
 via `WindowSnappingService`) behind a `start()/stop()` lifecycle.
 `DockHoverMonitorService` is the same shape built on a 30 Hz pointer poll instead of a tap —
 see below. They are the only services that
-hold OS-level taps. AppDelegate creates the tap when the owning switch turns on
-(`windowManagementEnabled` for the window group; `scrollReverse*` for scrolling; `findMouseEnabled`
-for Find My Mouse; cleaning-mode activation for the keyboard lock) and calls `stop()`
-immediately when it turns off. `start()` returns `false` when Accessibility permission is
+hold OS-level taps. The owning `RuntimeFeature` (`WindowManagementCoordinator` for the window
+group; the adapters in `OptionalRuntimeFeatures.swift` for scrolling and Find My Mouse —
+coordinated via `RuntimeFeatureRegistry` — and `CleaningModeViewModel` for the keyboard lock)
+starts the tap when its switch turns on (`windowManagementEnabled`, `scrollReverse*`,
+`findMouseEnabled`, or cleaning-mode activation) and calls `stop()` immediately when it turns off.
+`start()` returns `false` when Accessibility permission is
 missing — the caller keeps the switch on, retries on `didBecomeActive`, and the Settings page
 carries a persistent notice rather than firing a modal at an unrelated moment.
 
 `SnapIslandController` is the same shape without a tap: a `@MainActor` `start…/stop…` lifecycle
-over one `NSPanel`, owned by AppDelegate and torn down the moment window management is switched
-off.
+over one `NSPanel`, owned by `WindowManagementCoordinator` and torn down the moment window
+management is switched off.
 
 `PresentationPointerService` is also the same shape without a tap, but it is the one opt-in tool
 with a **global** side effect: the window server draws the cursor above every window level, so the

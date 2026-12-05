@@ -2,7 +2,8 @@
 //  KeyablePanelSheetTests.swift
 //  LightStatsTests
 //
-//  回归测试：面板附着 SwiftUI `.alert` / AppKit sheet 时，焦点交接和点击弹窗按钮都不能触发自动关闭。
+//  回归测试：PopoverPanelController 托管的 KeyablePanel 附着 SwiftUI `.alert` / AppKit sheet 时，
+//  焦点交接和点击弹窗按钮都不会触发自动关闭；外部关闭面板时会自动结束附着 sheet。
 //
 
 import AppKit
@@ -36,7 +37,8 @@ final class KeyablePanelSheetTests: XCTestCase {
     }
 
     func testOwnsWindowRecognizesAttachedSheetAndChildWindows() {
-        let panel = makePanel()
+        let controller = PopoverPanelController(rootView: EmptyView(), contentSize: NSSize(width: 360, height: 320))
+        let panel = controller.panel
         let sheet = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 220, height: 120),
             styleMask: [.titled],
@@ -57,11 +59,10 @@ final class KeyablePanelSheetTests: XCTestCase {
         )
 
         defer {
-            panel.endAttachedSheets()
+            controller.close()
             panel.removeChildWindow(child)
             child.orderOut(nil)
             unrelated.orderOut(nil)
-            panel.orderOut(nil)
         }
 
         panel.orderFront(nil)
@@ -81,9 +82,19 @@ final class KeyablePanelSheetTests: XCTestCase {
         XCTAssertFalse(panel.hasAttachedSheet)
     }
 
-    func testAppDelegateDismissGuardsAllowAttachedSheetFocusAndClicks() {
-        let delegate = AppDelegate()
-        let panel = makePanel()
+    func testPopoverControllerDismissGuardsAllowAttachedSheetAndStatusItemClicks() {
+        let statusWindow = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 40, height: 22),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        let controller = PopoverPanelController(
+            rootView: EmptyView(),
+            contentSize: NSSize(width: 360, height: 320),
+            statusItemWindowProvider: { statusWindow }
+        )
+        let panel = controller.panel
         let sheet = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 220, height: 120),
             styleMask: [.titled],
@@ -96,55 +107,48 @@ final class KeyablePanelSheetTests: XCTestCase {
             backing: .buffered,
             defer: false
         )
-        delegate.panel = panel
 
         defer {
-            panel.endAttachedSheets()
+            controller.close()
+            statusWindow.orderOut(nil)
             unrelated.orderOut(nil)
-            panel.orderOut(nil)
-            delegate.panel = nil
         }
 
         panel.orderFront(nil)
-        XCTAssertTrue(delegate.shouldDismissPanelOnResignKey(keyWindow: unrelated))
-        XCTAssertTrue(delegate.shouldDismissPanelOnLocalMouseDown(in: unrelated))
-        XCTAssertFalse(delegate.shouldDismissPanelOnLocalMouseDown(in: panel))
+        XCTAssertTrue(controller.shouldDismissOnResignKey(keyWindow: unrelated))
+        XCTAssertTrue(controller.shouldDismissOnLocalMouseDown(in: unrelated))
+        XCTAssertFalse(controller.shouldDismissOnLocalMouseDown(in: panel))
+        XCTAssertFalse(controller.shouldDismissOnLocalMouseDown(in: statusWindow))
 
         panel.beginSheet(sheet)
         spinRunLoop(for: 0.05)
 
         XCTAssertFalse(
-            delegate.shouldDismissPanelOnResignKey(keyWindow: sheet),
+            controller.shouldDismissOnResignKey(keyWindow: sheet),
             "面板附着自家弹窗抢走 key 时不应自动隐藏面板"
         )
         XCTAssertFalse(
-            delegate.shouldDismissPanelOnLocalMouseDown(in: sheet),
+            controller.shouldDismissOnLocalMouseDown(in: sheet),
             "点击面板附着弹窗上的按钮不应被当成面板外点击"
         )
         XCTAssertTrue(
-            delegate.shouldDismissPanelOnLocalMouseDown(in: unrelated),
+            controller.shouldDismissOnLocalMouseDown(in: unrelated),
             "点击本进程其它独立窗口仍应关闭面板"
         )
     }
 
-    func testSwiftUIAlertOnKeyablePanelStaysOwnedAndButtonActionFires() {
-        let delegate = AppDelegate()
-        let panel = makePanel()
+    func testSwiftUIAlertInsidePopoverControllerStaysOpenAndButtonActionFires() {
         let state = AlertProbeState()
-        panel.contentView = HitRetainingHostingView(rootView: AlertProbeView(state: state))
-        delegate.panel = panel
-
-        var resignedDismissAttempted = false
-        panel.onResignKey = {
-            if delegate.shouldDismissPanelOnResignKey() {
-                resignedDismissAttempted = true
-            }
-        }
+        var visibilityEvents: [Bool] = []
+        let controller = PopoverPanelController(
+            rootView: AlertProbeView(state: state),
+            contentSize: NSSize(width: 360, height: 320),
+            onVisibilityChanged: { visibilityEvents.append($0) }
+        )
+        let panel = controller.panel
 
         defer {
-            panel.endAttachedSheets()
-            panel.orderOut(nil)
-            delegate.panel = nil
+            controller.close()
         }
 
         panel.makeKeyAndOrderFront(nil)
@@ -156,10 +160,11 @@ final class KeyablePanelSheetTests: XCTestCase {
         XCTAssertNotNil(alertWindow, "SwiftUI .alert 应以 sheet 形式附着在 KeyablePanel 上")
         guard let alertWindow else { return }
 
-        XCTAssertFalse(resignedDismissAttempted, "弹出 SwiftUI .alert 时 resignKey 不得关闭面板")
+        XCTAssertTrue(panel.isVisible, "弹出 SwiftUI .alert 时 resignKey 不得关闭面板")
         XCTAssertTrue(panel.ownsWindow(alertWindow))
-        XCTAssertFalse(delegate.shouldDismissPanelOnResignKey(keyWindow: alertWindow))
-        XCTAssertFalse(delegate.shouldDismissPanelOnLocalMouseDown(in: alertWindow))
+        XCTAssertFalse(controller.shouldDismissOnResignKey(keyWindow: alertWindow))
+        XCTAssertFalse(controller.shouldDismissOnLocalMouseDown(in: alertWindow))
+        XCTAssertEqual(visibilityEvents, [])
 
         guard let forceQuitButton = findButton(titled: "Force Quit", in: alertWindow.contentView) else {
             XCTFail("未在 SwiftUI alert sheet 中找到 Force Quit 按钮")
@@ -174,16 +179,21 @@ final class KeyablePanelSheetTests: XCTestCase {
 
         XCTAssertTrue(state.forceQuitTapped, "点击强制退出按钮必须触发 SwiftUI 回调")
         XCTAssertFalse(state.isPresented)
+        XCTAssertTrue(panel.isVisible)
     }
 
-    func testEndAttachedSheetsDismissesSwiftUIAlertCleanly() {
-        let panel = makePanel()
+    func testDismissingPopoverControllerEndsLiveSwiftUIAlertCleanly() {
         let state = AlertProbeState()
-        panel.contentView = HitRetainingHostingView(rootView: AlertProbeView(state: state))
+        var visibilityEvents: [Bool] = []
+        let controller = PopoverPanelController(
+            rootView: AlertProbeView(state: state),
+            contentSize: NSSize(width: 360, height: 320),
+            onVisibilityChanged: { visibilityEvents.append($0) }
+        )
+        let panel = controller.panel
 
         defer {
-            panel.endAttachedSheets()
-            panel.orderOut(nil)
+            controller.close()
         }
 
         panel.makeKeyAndOrderFront(nil)
@@ -193,31 +203,19 @@ final class KeyablePanelSheetTests: XCTestCase {
         let alertWindow = waitForAttachedSheet(on: panel, timeout: 2.0)
         XCTAssertNotNil(alertWindow)
 
-        panel.endAttachedSheets()
+        controller.dismiss(reason: .globalMouseDown)
         let deadline = Date().addingTimeInterval(2.0)
         while (panel.hasAttachedSheet || state.isPresented) && Date() < deadline {
             spinRunLoop(for: 0.02)
         }
 
+        XCTAssertFalse(panel.isVisible)
         XCTAssertFalse(panel.hasAttachedSheet)
         XCTAssertFalse(state.isPresented)
+        XCTAssertEqual(visibilityEvents, [false])
     }
 
     // MARK: - Helpers
-
-    private func makePanel() -> KeyablePanel {
-        let panel = KeyablePanel(
-            contentRect: NSRect(x: 200, y: 200, width: 360, height: 320),
-            styleMask: [.nonactivatingPanel, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        panel.isFloatingPanel = true
-        panel.level = .statusBar
-        panel.hidesOnDeactivate = false
-        panel.isReleasedWhenClosed = false
-        return panel
-    }
 
     private func waitForAttachedSheet(on panel: KeyablePanel, timeout: TimeInterval) -> NSWindow? {
         let deadline = Date().addingTimeInterval(timeout)

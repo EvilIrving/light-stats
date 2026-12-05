@@ -67,6 +67,9 @@ actor DiagnosticReportService {
         if recordsLifecycleEvents {
             DiagnosticLogService.record(category: "diagnostics", action: "exportRequested")
         }
+        await MainActor.run {
+            RuntimeFeatureRegistry.refreshGlobalSnapshot()
+        }
 
         let capabilities: [String: Any]
         if collectsFreshProbes {
@@ -273,6 +276,7 @@ actor DiagnosticReportService {
             "screenRecordingGranted": ScreenRecordingPermission.isGranted,
             "displayCount": Int(displayCount),
             "features": RuntimeFeatureRegistry.runningStatusSnapshot(),
+            "featureHealth": RuntimeFeatureRegistry.healthStatusSnapshot(),
             "featureFlagOverrides": FeatureFlagStore.nonDefaultOverridesSnapshot(),
             "eventTapDisables": EventTapDiagnostics.snapshot(),
             "axCommandQueue": [

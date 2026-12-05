@@ -1,25 +1,15 @@
-//
-//  AppDelegate+WindowMenu.swift
-//  Light Stats
-//
-//  Created on 2026/09/11.
-//
-
 import AppKit
 
-/// Holds a resolved window so it can ride on an `NSMenuItem`.
 private final class ListedWindowBox: NSObject {
     let window: WindowPreviewItem
     init(_ window: WindowPreviewItem) { self.window = window }
 }
 
-/// Holds a visibility command so it can ride on an `NSMenuItem`.
 private final class VisibilityCommandBox: NSObject {
     let command: WindowVisibilityCommand
     init(_ command: WindowVisibilityCommand) { self.command = command }
 }
 
-/// Holds a snap target so a layout segment can ride on an `NSMenuItem`.
 private final class SnapTargetBox: NSObject {
     let target: SnapTarget
     init(_ target: SnapTarget) { self.target = target }
@@ -29,9 +19,8 @@ private final class SnapTargetBox: NSObject {
 ///
 /// 原生分屏作用在「用户原本所在 App」的窗口上，而打开我们自己的菜单已经抢走了前台，
 /// 所以菜单项必须先解析出目标 App（`targetApplicationPID()`）再交给 `WindowSnappingService`。
-extension AppDelegate {
+extension WindowManagementCoordinator {
 
-    /// 仅当窗口管理开启时创建菜单栏图标；已存在则幂等返回。
     func ensureWindowControlsStatusItem() {
         guard windowControlsStatusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -44,14 +33,12 @@ extension AppDelegate {
         windowControlsStatusItem = item
     }
 
-    /// 关闭窗口管理时彻底移除图标（而非仅隐藏），不留菜单栏占位。
     func removeWindowControlsStatusItem() {
         guard let item = windowControlsStatusItem else { return }
         NSStatusBar.system.removeStatusItem(item)
         windowControlsStatusItem = nil
     }
 
-    /// 配置变化后重建菜单：布局、快捷键、悬浮岛都属于菜单要反映的状态。
     func rebuildWindowControlsMenu() {
         windowControlsStatusItem?.menu = makeWindowControlsMenu()
     }
@@ -108,17 +95,6 @@ extension AppDelegate {
         return menu
     }
 
-    // MARK: - Window list
-
-    /// The live list of the target app's windows.
-    ///
-    /// Built on demand from `menuNeedsUpdate`, because the list is only meaningful at the moment
-    /// the user opens the menu — windows come and go constantly, and a stale list that offers a
-    /// window which no longer exists is worse than no list.
-    /// Stable identifier for the window-list submenu.
-    ///
-    /// An `NSMenu`'s own title is not shown for a submenu, so it is used as an identity instead of
-    /// comparing a localized string — which would break the moment the user changed language.
     private static var windowListMenuIdentifier: String { "LightStatsWindowListMenu" }
 
     private func windowListMenuItem() -> NSMenuItem {
@@ -192,12 +168,6 @@ extension AppDelegate {
         return item
     }
 
-    // MARK: - Layouts
-
-    /// One submenu per layout, each listing its tiles.
-    ///
-    /// This is what makes a user-built layout reachable without a shortcut: the island needs a drag
-    /// to the top edge, and the shortcuts need a recording, but the menu is always there.
     private func layoutMenu() -> NSMenuItem? {
         let layouts = settings.windowSnap.allLayouts.filter(\.isUsable)
         guard !layouts.isEmpty else { return nil }
@@ -230,8 +200,6 @@ extension AppDelegate {
         item.submenu = submenu
         return item
     }
-
-    // MARK: - Window action items
 
     private func addWindowMenuItem(
         _ title: String,
@@ -296,8 +264,6 @@ extension AppDelegate {
     }
 
     @objc private func openWindowManagementSettings(_ sender: NSMenuItem) {
-        // Status-item menus are opened by an app that is not active; the Settings scene will not
-        // come forward otherwise.
         NSApp.activate(ignoringOtherApps: true)
         NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
     }
@@ -321,9 +287,6 @@ extension AppDelegate {
         }
     }
 
-    // MARK: - Target app
-
-    /// 菜单项该作用在哪个 App 上：优先用「打开菜单前的前台 App」，记录缺失或已退出时退回当前前台 App。
     private func targetApplicationPID() -> pid_t? {
         let selfPID = ProcessInfo.processInfo.processIdentifier
         if let recorded = lastExternalApplicationPID,
