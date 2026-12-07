@@ -56,6 +56,8 @@ Light Stats/
 ├── AppDelegate+Termination.swift    # Instant-quit + update-replace handoff
 ├── PopoverPanelController.swift     # KeyablePanel lifecycle, outside-click/resignKey dismiss, sheet safety, close diagnostics
 ├── PanelAnchor.swift                # Popover attached under status item vs at pointer
+├── StatusBarRunnerCoordinator.swift # Optional second status item: animated runner driven by live load
+├── SettingsWindowOpener.swift       # One way into Settings, optionally on a given category
 ├── WindowManagementCoordinator.swift # Self-contained RuntimeFeature owning optional window management
 ├── WindowManagementCoordinator+Menu.swift # Menu-bar window-control status item
 ├── WindowManagementCoordinator+Snap.swift # Shortcuts, gestures, drag snapping, footprint preview, island, Dock click
@@ -81,6 +83,7 @@ Light Stats/
 │   ├── FindMouseTriggerKey.swift    # User-recorded shortcut for Find My Mouse
 │   ├── PresentationCursorStyle.swift # The five presentation-cursor colourways (atlas + hotspot)
 │   ├── PanelHotKey.swift            # Global shortcut that summons Cleanup at the pointer
+│   ├── StatusBarRunner.swift        # Runner descriptor, catalog document, per-runner configuration
 │   ├── InputSourceOption.swift      # Selectable input source id + display name
 │   ├── LicensePayload.swift         # Signed activation-code payload + Feature enum
 │   ├── WindowSnapAction.swift       # Snap action shared by hotkeys, gestures, menu bar
@@ -166,6 +169,8 @@ Light Stats/
 │   ├── PresentationCursorAtlas.swift # Sprite-atlas grid, key times, 48-frame decode, thumbnails
 │   ├── PresentationCursorGeometry.swift # Cell pixels → points, and the window origin on the hotspot
 │   ├── PresentationPointerService.swift # Animated diamond cursor overlay; hides the real pointer
+│   ├── StatusBarRunnerCatalog.swift # Sprite strip → playback frames, tints, localized names
+│   ├── RunnerSpeedPolicy.swift     # Load → playback rate; the only runner speed convention
 │   ├── WindowSnappingService.swift  # Orchestration: resolve, filter, keep history, delegate
 │   ├── WindowPlacementEngine.swift  # The only place that writes another app's frame
 │   ├── WindowSnapHistory.swift      # Per-window restore point + whether it is still valid
@@ -271,7 +276,10 @@ Light Stats/
 │   ├── PermissionGuideCardState.swift # What the guide card draws, mutated by the flight
 │   └── UpdateManager.swift          # Update UI state machine
 ├── Views/                           # SwiftUI panels/settings; AppKit for menu bar
-│   ├── StatusBar/StatusBarView.swift
+│   ├── StatusBar/
+│   │   ├── StatusBarView.swift
+│   │   ├── StatusBarRunnerLayer.swift      # Frames on a CAKeyframeAnimation layer, no per-frame SwiftUI
+│   │   └── RunnerMetricMenuPickerView.swift # Metric chips inside the runner's right-click menu
 │   ├── Popover/
 │   │   ├── PopoverContentView.swift       # Tab root
 │   │   ├── OverviewTabView.swift
@@ -289,6 +297,7 @@ Light Stats/
 │   │       ├── VisualEffectView.swift      # NSViewRepresentable blur
 │   │       └── ColorExtensions.swift
 │   ├── Settings/SettingsView.swift
+│   ├── Settings/StatusBarRunnerSettingsView.swift # Runner catalog, preview stage, behavior controls
 │   ├── Settings/FindMouseSettingsSection.swift
 │   ├── Settings/PresentationCursorStylePicker.swift # Colourway thumbnails, chosen by looking
 │   ├── Settings/CleanupPanelHotKeySettingsSection.swift
@@ -341,6 +350,7 @@ Light Stats/
 └── Resources/
     ├── Icons/                       # Metric SVG outlines
     ├── Cursors/                     # Presentation-cursor sprite atlas (+ its attribution)
+    ├── Runners/                     # Runner sprite strips + catalog JSON (script/sync-runners.py)
     ├── Themes/                      # Cycles optical bases, caustics, and grain (script/generate_theme_optics.py)
     ├── FinderBlank.docx/.xlsx/.pptx # Minimal OOXML blanks (script/generate_finder_templates.py)
     ├── en.lproj/Localizable.strings
@@ -812,6 +822,19 @@ the main thread 36% inside `NSWindow layoutIfNeeded`, with the panel and all its
 `BackgroundHost(isVisible:)` carries `SystemMonitor.popoverVisible` in from the popover root, and the
 fan icon (`FanIconLayerView` → `FanAnimationLayer`) rotates on a Core Animation layer rather than a
 timeline, so a visible panel costs no per-frame SwiftUI work either.
+
+**The runner is a second status item, not a mode of the first one.** `StatusBarRunnerCoordinator`
+is a `RuntimeFeature` that owns its own `NSStatusItem` and exists only while
+`statusBarRunnerEnabled` is on: switching it off removes the item rather than blanking it, and the
+main status item keeps its own click target and menu. Frames come from one sprite strip decoded once
+by `StatusBarRunnerCatalog` and handed to `StatusBarRunnerLayer`, which plays them with a
+`CAKeyframeAnimation` — the same reasoning as the fan, because a timeline in the menu bar would run
+whether or not anything is watching. `RunnerSpeedPolicy` is the only place that turns a metric into a
+speed, and it is what makes the runner stop: zero speed under Reduce Motion, zero while the Mac is
+asleep. One `StatusBarRunnerConfiguration` holds both the chosen runner and the metric that drives it,
+so the runner and its speed response are never stored apart. The status item's window
+is handed to `PopoverPanelController` through `additionalStatusItemWindowsProvider`, so clicking the
+runner counts as clicking our own chrome and does not dismiss the panel the click just opened.
 
 ## Concurrency
 
@@ -1374,6 +1397,14 @@ not.
 - `AppBundleDropSourceTests` — which bundle the drag may hand over, against a temporary directory:
 symlinks resolved before the `/AppTranslocation/` test, a non-`.app` and a missing bundle refused,
 because both failures are invisible at the drop and only show up as a grant that never arrives.
+- `StatusBarRunnerTests` — the runner's numbers and its stored value: normalized load per metric
+  (including the logarithmic network curve and non-finite inputs), the playback-rate curve with and
+  without the slow-down-under-load inversion, Reduce Motion pausing it at any load, frame-order
+  indices for each playback order, the bundled catalog decoding every sprite and filtering across
+  locales and authors, configuration JSON falling back to defaults.
+- `SettingsWindowOpenerTests` — the ⌘, item is the one the opener resolves (a bare comma on some
+  other item is ignored), sending it reaches its target exactly once, and the host app's real main
+  menu exposes one at launch.
 - `LightStatsSmokeTests` — model sentinels + formatter sanity.
 
 ## What this app is not

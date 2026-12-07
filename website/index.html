@@ -549,6 +549,25 @@
         <section data-panel="changelog" class="prose col" hidden>
           <article class="log-item">
             <div class="log-head">
+              <h2>1.12.0</h2>
+              <span class="log-date">7 Dec 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.12.0.dmg">Get</a>
+            </div>
+            <h3>Added</h3>
+            <ul>
+              <li>A status bar runner: a small animated character beside your metrics whose speed follows CPU, GPU, memory, network, or the overall health score.</li>
+              <li>61 built-in runners, searchable by name or author and filterable by animals, dogs, objects, machines, and colour, with horizontal flip and accent-colour tinting.</li>
+              <li>Right-click the runner to switch the driving metric or reverse the speed response; left-click opens the panel. Settings gains a preview stage with a test-load slider so the speed response is visible before enabling.</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>The runner animates on a Core Animation layer instead of redrawing SwiftUI every frame, and holds still under Reduce Motion or while the Mac sleeps.</li>
+              <li>Every "open Settings" entry — panel, runner menu, and window-management menu — now goes through one opener that lands on the right category.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
               <h2>1.9.10</h2>
               <span class="log-date">25 Oct 2026</span>
               <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.9.10.dmg">Get</a>
