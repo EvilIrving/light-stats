@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private var statusItem: NSStatusItem?
     private var statusBarView: StatusBarView?
+    private var statusBarRunnerCoordinator: StatusBarRunnerCoordinator?
     private(set) var popoverController: PopoverPanelController?
     private var aboutWindow: NSWindow?
     var cancellables = Set<AnyCancellable>()
@@ -106,6 +107,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverController = PopoverPanelController(
             rootView: rootView,
             statusItemWindowProvider: { [weak self] in self?.statusItem?.button?.window },
+            additionalStatusItemWindowsProvider: { [weak self] in
+                [self?.statusBarRunnerCoordinator?.statusItemWindow].compactMap { $0 }
+            },
             activeTerminationLookup: { [weak self] bundleID, pid in
                 self?.appMemoryManager.activeTermination(matchingBundleIdentifier: bundleID, pid: pid)
             },
@@ -223,6 +227,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         featureRegistry.register(FinderMenuFeature(settings: settings))
         featureRegistry.register(KeepAwakeFeature(settings: settings))
         featureRegistry.register(DisplayControlFeature(settings: settings, manager: displayControlManager))
+        let runnerCoordinator = StatusBarRunnerCoordinator(
+            settings: settings,
+            monitor: monitor
+        ) { [weak self] anchorRect in
+            self?.popoverController?.toggleFromStatusItem(anchorScreenRect: anchorRect)
+        }
+        statusBarRunnerCoordinator = runnerCoordinator
+        featureRegistry.register(runnerCoordinator)
     }
 
     @objc private func handleShowAbout() {

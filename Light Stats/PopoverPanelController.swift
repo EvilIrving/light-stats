@@ -7,6 +7,7 @@ final class PopoverPanelController {
     let panel: KeyablePanel
 
     private let statusItemWindowProvider: () -> NSWindow?
+    private let additionalStatusItemWindowsProvider: () -> [NSWindow]
     private let activeTerminationLookup: (String?, pid_t) -> AppMemoryManager.ActiveTermination?
     private let onVisibilityChanged: (Bool) -> Void
 
@@ -30,10 +31,12 @@ final class PopoverPanelController {
         rootView: some View,
         contentSize: NSSize = PopoverContentView.canvasSize,
         statusItemWindowProvider: @escaping () -> NSWindow? = { nil },
+        additionalStatusItemWindowsProvider: @escaping () -> [NSWindow] = { [] },
         activeTerminationLookup: @escaping (String?, pid_t) -> AppMemoryManager.ActiveTermination? = { _, _ in nil },
         onVisibilityChanged: @escaping (Bool) -> Void = { _ in }
     ) {
         self.statusItemWindowProvider = statusItemWindowProvider
+        self.additionalStatusItemWindowsProvider = additionalStatusItemWindowsProvider
         self.activeTerminationLookup = activeTerminationLookup
         self.onVisibilityChanged = onVisibilityChanged
 
@@ -144,6 +147,7 @@ final class PopoverPanelController {
         guard panel.isVisible, !isDismissingPanel else { return false }
         if panel.ownsWindow(window) { return false }
         if let statusWindow = statusItemWindowProvider(), window === statusWindow { return false }
+        if let window, additionalStatusItemWindowsProvider().contains(where: { $0 === window }) { return false }
         return true
     }
 

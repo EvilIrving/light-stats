@@ -1,0 +1,37 @@
+Status Bar Runner Assets — Open-Source Attribution
+
+The built-in status bar runner sprites and animation playback sequences are derived
+from the following Apache-2.0 licensed open-source repositories:
+
+  1. RunCatNeo (8 built-in monochrome runners)
+     Repository: https://github.com/runcat-dev/RunCatNeo
+     Commit:     a4d8f6c15fbdf2ef9fca9c24ddd8297219d4fb7f
+     Copyright:  Takuto Nakamura (Kyome22)
+
+  2. RunnerGallery (53 community runners)
+     Repository: https://github.com/runcat-dev/RunnerGallery
+     Commit:     e64e223d65e30cd7a0f8bd246d1afffab9cc8462
+     Copyright:  Takuto Nakamura (Kyome22) and RunnerGallery contributors
+
+License: Apache License, Version 2.0
+You may obtain a copy of the License at:
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Light Stats is an independent project and is not affiliated with or endorsed by RunCat.
+
+Contributors (15):
+  - IshankChoudhary (IshankChoudhary)
+  - KentaroxKondo
+  - Kyome22
+  - Lee Hyun Woo (cbnuleehyunwoo)
+  - Lorenz Rosenbohm (neonduplex)
+  - Mao Kawaguchi (uhooi)
+  - Meerav Shah (Meerav29)
+  - Oren (oren-apono)
+  - Ryan Token (ryan-token)
+  - Sangyoon (Sangyoon98)
+  - Takuto Nakamura (Kyome22)
+  - kujira-wak
+  - sean (ksssssw)
+  - twjohnwu
+  - 总钻风 (custsly)

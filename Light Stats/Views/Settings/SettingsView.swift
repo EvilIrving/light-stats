@@ -16,7 +16,7 @@ import SwiftUI
 
 /// 设置分类。侧栏只负责导航，不承载功能运行状态。
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case general, monitoring, inputDevices, windowManagement, aiUsage, finderMenu
+    case general, monitoring, statusBarRunner, inputDevices, windowManagement, aiUsage, finderMenu
 
     var id: String { rawValue }
 
@@ -24,6 +24,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "settings.general"
         case .monitoring: return "settings.section.monitoring"
+        case .statusBarRunner: return "settings.statusBarRunner"
         case .inputDevices: return "settings.inputDevices"
         case .windowManagement: return "settings.windowManagement"
         case .aiUsage: return "settings.aiUsage"
@@ -35,6 +36,7 @@ enum SettingsCategory: String, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape"
         case .monitoring: return "waveform.path.ecg"
+        case .statusBarRunner: return "figure.run"
         case .inputDevices: return "computermouse"
         case .windowManagement: return "rectangle.split.2x1"
         case .aiUsage: return "sparkles"
@@ -163,6 +165,8 @@ struct SettingsView: View {
                 showPrivacyAlert: $showExitPrivacyAlert,
                 onValidate: validateMinimumItems
             )
+        case .statusBarRunner:
+            StatusBarRunnerDetail(settings: settings)
         case .inputDevices:
             ScrollDetail(settings: settings) {
                 selectedRaw = SettingsCategory.general.rawValue

@@ -1,0 +1,1238 @@
+{
+  "schemaVersion": 1,
+  "sources": {
+    "RunCatNeo": {
+      "repo": "https://github.com/runcat-dev/RunCatNeo.git",
+      "commit": "a4d8f6c15fbdf2ef9fca9c24ddd8297219d4fb7f"
+    },
+    "RunnerGallery": {
+      "repo": "https://github.com/runcat-dev/RunnerGallery.git",
+      "commit": "e64e223d65e30cd7a0f8bd246d1afffab9cc8462"
+    }
+  },
+  "runners": [
+    {
+      "id": "cat",
+      "resourceName": "runner_cat",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Cat",
+        "zh-Hans": "猫",
+        "ja": "ネコ",
+        "ko": "고양이"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 56,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "dog",
+      "resourceName": "runner_dog",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Dog",
+        "zh-Hans": "狗",
+        "ja": "イヌ",
+        "ko": "개"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 70,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "slime",
+      "resourceName": "runner_slime",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Slime",
+        "zh-Hans": "史莱姆",
+        "ja": "スライム",
+        "ko": "슬라임"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 5,
+      "frameOrder": "partyHorn",
+      "framePixelWidth": 61,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "drop",
+      "resourceName": "runner_drop",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Drop",
+        "zh-Hans": "水滴",
+        "ja": "水滴",
+        "ko": "물방울"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 43,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "coffee",
+      "resourceName": "runner_coffee",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Coffee",
+        "zh-Hans": "咖啡",
+        "ja": "コーヒー",
+        "ko": "커피"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 10,
+      "frameOrder": "ascending",
+      "framePixelWidth": 38,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "newton-cradle",
+      "resourceName": "runner_newton-cradle",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Newton's Cradle",
+        "zh-Hans": "牛顿摆",
+        "ja": "ニュートンのゆりかご",
+        "ko": "뉴턴의 요람"
+      },
+      "isTemplate": true,
+      "tags": [
+        "mechanism"
+      ],
+      "frameCount": 5,
+      "frameOrder": "pendulum",
+      "framePixelWidth": 82,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "engine",
+      "resourceName": "runner_engine",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Engine",
+        "zh-Hans": "引擎",
+        "ja": "エンジン",
+        "ko": "엔진"
+      },
+      "isTemplate": true,
+      "tags": [
+        "mechanism"
+      ],
+      "frameCount": 10,
+      "frameOrder": "ascending",
+      "framePixelWidth": 83,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "mochi",
+      "resourceName": "runner_mochi",
+      "author": "Kyome22",
+      "displayName": {
+        "en": "Mochi",
+        "zh-Hans": "捣年糕",
+        "ja": "餅つき",
+        "ko": "떡메치기"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 5,
+      "frameOrder": "swing",
+      "framePixelWidth": 62,
+      "framePixelHeight": 36,
+      "source": "RunCatNeo"
+    },
+    {
+      "id": "alien-wave",
+      "resourceName": "runner_alien-wave",
+      "author": "Oren (oren-apono)",
+      "displayName": {
+        "en": "Alien Wave",
+        "zh-Hans": "外星人来袭",
+        "ja": "エイリアンの襲来",
+        "ko": "외계인 습격"
+      },
+      "isTemplate": true,
+      "tags": [],
+      "frameCount": 30,
+      "frameOrder": "ascending",
+      "framePixelWidth": 100,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "beagle",
+      "resourceName": "runner_beagle",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Beagle",
+        "zh-Hans": "比格犬",
+        "ja": "ビーグル",
+        "ko": "비글"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 9,
+      "frameOrder": "ascending",
+      "framePixelWidth": 60,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "bird",
+      "resourceName": "runner_bird",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Bird",
+        "zh-Hans": "鸟",
+        "ja": "トリ",
+        "ko": "새"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 32,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "blinky-eyes",
+      "resourceName": "runner_blinky-eyes",
+      "author": "Lorenz Rosenbohm (neonduplex)",
+      "displayName": {
+        "en": "Blinky Eyes",
+        "zh-Hans": "眨眼睛",
+        "ja": "まばたきする目",
+        "ko": "깜빡이는 눈"
+      },
+      "isTemplate": false,
+      "tags": [],
+      "frameCount": 12,
+      "frameOrder": "ascending",
+      "framePixelWidth": 36,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "border-collie",
+      "resourceName": "runner_border-collie",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Border Collie",
+        "zh-Hans": "边境牧羊犬",
+        "ja": "ボーダー・コリー",
+        "ko": "보더 콜리"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 68,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "cat-tail",
+      "resourceName": "runner_cat-tail",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Cat's Tail",
+        "zh-Hans": "猫尾巴",
+        "ja": "ネコのしっぽ",
+        "ko": "고양이 꼬리"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 100,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "chicken",
+      "resourceName": "runner_chicken",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Chicken",
+        "zh-Hans": "鸡",
+        "ja": "ニワトリ",
+        "ko": "닭"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 37,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "chihuahua",
+      "resourceName": "runner_chihuahua",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Chihuahua",
+        "zh-Hans": "吉娃娃",
+        "ja": "チワワ",
+        "ko": "치와와"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 6,
+      "frameOrder": "ascending",
+      "framePixelWidth": 51,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "classic-cat",
+      "resourceName": "runner_classic-cat",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Classic Cat",
+        "zh-Hans": "经典猫",
+        "ja": "クラシックネコ",
+        "ko": "클래식 고양이"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 63,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "cow-abduction",
+      "resourceName": "runner_cow-abduction",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Cow Abduction",
+        "zh-Hans": "被掳走的牛",
+        "ja": "拐われる牛",
+        "ko": "납치되는 소"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 14,
+      "frameOrder": "ascending",
+      "framePixelWidth": 40,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "cutting-chai",
+      "resourceName": "runner_cutting-chai",
+      "author": "Meerav Shah (Meerav29)",
+      "displayName": {
+        "en": "Cutting Chai",
+        "zh-Hans": "印度奶茶",
+        "ja": "カッティングチャイ",
+        "ko": "커팅 차이"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 25,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "dachshund",
+      "resourceName": "runner_dachshund",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Dachshund",
+        "zh-Hans": "腊肠犬",
+        "ja": "ダックスフンド",
+        "ko": "닥스훈트"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 9,
+      "frameOrder": "ascending",
+      "framePixelWidth": 69,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "deer",
+      "resourceName": "runner_deer",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Deer",
+        "zh-Hans": "鹿",
+        "ja": "シカ",
+        "ko": "사슴"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 9,
+      "frameOrder": "ascending",
+      "framePixelWidth": 53,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "dinosaur",
+      "resourceName": "runner_dinosaur",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Dinosaur",
+        "zh-Hans": "恐龙",
+        "ja": "恐竜",
+        "ko": "공룡"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 7,
+      "frameOrder": "ascending",
+      "framePixelWidth": 51,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "dogeza",
+      "resourceName": "runner_dogeza",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Dogeza",
+        "zh-Hans": "土下座",
+        "ja": "土下座",
+        "ko": "도게자"
+      },
+      "isTemplate": true,
+      "tags": [],
+      "frameCount": 17,
+      "frameOrder": "ascending",
+      "framePixelWidth": 43,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "dojo-panda",
+      "resourceName": "runner_dojo-panda",
+      "author": "IshankChoudhary (IshankChoudhary)",
+      "displayName": {
+        "en": "Dojo Panda",
+        "zh-Hans": "道场熊猫",
+        "ja": "道場パンダ",
+        "ko": "도장 판다"
+      },
+      "isTemplate": false,
+      "tags": [
+        "animal",
+        "fitness"
+      ],
+      "frameCount": 12,
+      "frameOrder": "ascending",
+      "framePixelWidth": 48,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "dolphin",
+      "resourceName": "runner_dolphin",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Dolphin",
+        "zh-Hans": "海豚",
+        "ja": "イルカ",
+        "ko": "돌고래"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 9,
+      "frameOrder": "ascending",
+      "framePixelWidth": 90,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "dots",
+      "resourceName": "runner_dots",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Dots",
+        "zh-Hans": "圆点",
+        "ja": "ドット",
+        "ko": "점"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 10,
+      "frameOrder": "ascending",
+      "framePixelWidth": 76,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "double-crank",
+      "resourceName": "runner_double-crank",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Double Crank",
+        "zh-Hans": "双曲柄机构",
+        "ja": "両クランク機構",
+        "ko": "이중 크랭크"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object",
+        "mechanism"
+      ],
+      "frameCount": 15,
+      "frameOrder": "ascending",
+      "framePixelWidth": 66,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "escapement",
+      "resourceName": "runner_escapement",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Escapement",
+        "zh-Hans": "擒纵机构",
+        "ja": "脱進機",
+        "ko": "탈진기"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object",
+        "mechanism"
+      ],
+      "frameCount": 24,
+      "frameOrder": "ascending",
+      "framePixelWidth": 70,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "fishman",
+      "resourceName": "runner_fishman",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Fishman",
+        "zh-Hans": "鱼男",
+        "ja": "魚男",
+        "ko": "물고기 남자"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 61,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "flash-cat",
+      "resourceName": "runner_flash-cat",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Flash Cat",
+        "zh-Hans": "红色闪电猫",
+        "ja": "赤い閃光ネコ",
+        "ko": "붉은 번개 고양이"
+      },
+      "isTemplate": false,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 84,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "formula-car",
+      "resourceName": "runner_formula-car",
+      "author": "Meerav Shah (Meerav29)",
+      "displayName": {
+        "en": "Formula Car",
+        "zh-Hans": "方程式赛车",
+        "ja": "フォーミュラカー",
+        "ko": "포뮬러 카"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 88,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "fox",
+      "resourceName": "runner_fox",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Fox",
+        "zh-Hans": "狐狸",
+        "ja": "キツネ",
+        "ko": "여우"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 65,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "frog",
+      "resourceName": "runner_frog",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Frog",
+        "zh-Hans": "青蛙",
+        "ja": "カエル",
+        "ko": "개구리"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 49,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "golden-retriever",
+      "resourceName": "runner_golden-retriever",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Golden Retriever",
+        "zh-Hans": "金毛寻回犬",
+        "ja": "ゴールデン・レトリーバー",
+        "ko": "골든 리트리버"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 66,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "greyhound",
+      "resourceName": "runner_greyhound",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Greyhound",
+        "zh-Hans": "灵缇",
+        "ja": "グレイハウンド",
+        "ko": "그레이하운드"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 74,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "hecken-link",
+      "resourceName": "runner_hecken-link",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Hecken Link",
+        "zh-Hans": "赫肯连杆",
+        "ja": "ヘッケンリンク",
+        "ko": "헤켄 링크"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object",
+        "mechanism"
+      ],
+      "frameCount": 15,
+      "frameOrder": "ascending",
+      "framePixelWidth": 40,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "horse",
+      "resourceName": "runner_horse",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Horse",
+        "zh-Hans": "马",
+        "ja": "ウマ",
+        "ko": "말"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 6,
+      "frameOrder": "ascending",
+      "framePixelWidth": 58,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "icosahedron",
+      "resourceName": "runner_icosahedron",
+      "author": "sean (ksssssw)",
+      "displayName": {
+        "en": "Icosahedron",
+        "zh-Hans": "正二十面体",
+        "ja": "正二十面体",
+        "ko": "정이십면체"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 12,
+      "frameOrder": "ascending",
+      "framePixelWidth": 38,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "jack-russell-terrier",
+      "resourceName": "runner_jack-russell-terrier",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Jack Russell Terrier",
+        "zh-Hans": "杰克罗素梗",
+        "ja": "ジャック・ラッセル・テリア",
+        "ko": "잭 러셀 테리어"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 7,
+      "frameOrder": "ascending",
+      "framePixelWidth": 60,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "lift-bro",
+      "resourceName": "runner_lift-bro",
+      "author": "KentaroxKondo",
+      "displayName": {
+        "en": "Lift Bro",
+        "zh-Hans": "举铁男",
+        "ja": "筋トレ野郎",
+        "ko": "헬스 브로"
+      },
+      "isTemplate": true,
+      "tags": [
+        "fitness"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 67,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "light-stick-dance",
+      "resourceName": "runner_light-stick-dance",
+      "author": "Lee Hyun Woo (cbnuleehyunwoo)",
+      "displayName": {
+        "en": "Light Stick Dance",
+        "zh-Hans": "荧光棒舞",
+        "ja": "ヲタ芸",
+        "ko": "응원봉 댄스"
+      },
+      "isTemplate": false,
+      "tags": [],
+      "frameCount": 18,
+      "frameOrder": "ascending",
+      "framePixelWidth": 48,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "otter",
+      "resourceName": "runner_otter",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Otter",
+        "zh-Hans": "水獭",
+        "ja": "カワウソ",
+        "ko": "수달"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 98,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "penguin",
+      "resourceName": "runner_penguin",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Penguin",
+        "zh-Hans": "企鹅",
+        "ja": "ペンギン",
+        "ko": "펭귄"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 98,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "rabbit",
+      "resourceName": "runner_rabbit",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Rabbit",
+        "zh-Hans": "兔子",
+        "ja": "ウサギ",
+        "ko": "토끼"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 43,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "record-player",
+      "resourceName": "runner_record-player",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Record Player",
+        "zh-Hans": "唱片机",
+        "ja": "レコードプレーヤー",
+        "ko": "레코드 플레이어"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 45,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "reindeer-sleigh",
+      "resourceName": "runner_reindeer-sleigh",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Reindeer Sleigh",
+        "zh-Hans": "驯鹿雪橇",
+        "ja": "トナカイとソリ",
+        "ko": "순록 썰매"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "object"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 81,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "rubber-duck",
+      "resourceName": "runner_rubber-duck",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Rubber Duck",
+        "zh-Hans": "橡皮鸭",
+        "ja": "ラバーダック",
+        "ko": "고무 오리"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 6,
+      "frameOrder": "ascending",
+      "framePixelWidth": 41,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "shiba-inu",
+      "resourceName": "runner_shiba-inu",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Shiba Inu",
+        "zh-Hans": "柴犬",
+        "ja": "柴犬",
+        "ko": "시바견"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 58,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "sisyphus",
+      "resourceName": "runner_sisyphus",
+      "author": "twjohnwu",
+      "displayName": {
+        "en": "Sisyphus",
+        "zh-Hans": "西西弗斯",
+        "ja": "シーシュポス",
+        "ko": "시시포스"
+      },
+      "isTemplate": true,
+      "tags": [],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 100,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "spinning-bonfire",
+      "resourceName": "runner_spinning-bonfire",
+      "author": "kujira-wak",
+      "displayName": {
+        "en": "Spinning Bonfire",
+        "zh-Hans": "摇曳的篝火",
+        "ja": "ゆらめく焚き火",
+        "ko": "일렁이는 모닥불"
+      },
+      "isTemplate": false,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 10,
+      "frameOrder": "ascending",
+      "framePixelWidth": 36,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "squirrel",
+      "resourceName": "runner_squirrel",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Squirrel",
+        "zh-Hans": "松鼠",
+        "ja": "リス",
+        "ko": "다람쥐"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 92,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "stick-figure",
+      "resourceName": "runner_stick-figure",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Stick Figure",
+        "zh-Hans": "火柴人",
+        "ja": "棒人間",
+        "ko": "막대 인간"
+      },
+      "isTemplate": true,
+      "tags": [],
+      "frameCount": 5,
+      "frameOrder": "ascending",
+      "framePixelWidth": 40,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "sushi",
+      "resourceName": "runner_sushi",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Sushi",
+        "zh-Hans": "寿司",
+        "ja": "お寿司",
+        "ko": "초밥"
+      },
+      "isTemplate": false,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 16,
+      "frameOrder": "ascending",
+      "framePixelWidth": 100,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "swift-bird",
+      "resourceName": "runner_swift-bird",
+      "author": "Ryan Token (ryan-token)",
+      "displayName": {
+        "en": "Swift Bird",
+        "zh-Hans": "雨燕",
+        "ja": "アマツバメ",
+        "ko": "칼새"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 48,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "toy-poodle",
+      "resourceName": "runner_toy-poodle",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Toy Poodle",
+        "zh-Hans": "玩具贵宾犬",
+        "ja": "トイ・プードル",
+        "ko": "토이 푸들"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 50,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "turtle",
+      "resourceName": "runner_turtle",
+      "author": "Sangyoon (Sangyoon98)",
+      "displayName": {
+        "en": "Turtle",
+        "zh-Hans": "乌龟",
+        "ja": "カメ",
+        "ko": "거북"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 84,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "uhooi",
+      "resourceName": "runner_uhooi",
+      "author": "Mao Kawaguchi (uhooi)",
+      "displayName": {
+        "en": "Uhooi",
+        "zh-Hans": "Uhooi",
+        "ja": "ウホーイ",
+        "ko": "Uhooi"
+      },
+      "isTemplate": false,
+      "tags": [
+        "animal"
+      ],
+      "frameCount": 10,
+      "frameOrder": "ascending",
+      "framePixelWidth": 45,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "wall-breaker",
+      "resourceName": "runner_wall-breaker",
+      "author": "总钻风 (custsly)",
+      "displayName": {
+        "en": "Wall Breaker",
+        "zh-Hans": "破墙者",
+        "ja": "壁破り",
+        "ko": "벽 부수기"
+      },
+      "isTemplate": false,
+      "tags": [],
+      "frameCount": 16,
+      "frameOrder": "ascending",
+      "framePixelWidth": 61,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "wankel-engine",
+      "resourceName": "runner_wankel-engine",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Wankel Engine",
+        "zh-Hans": "转子发动机",
+        "ja": "ロータリーエンジン",
+        "ko": "반켈 엔진"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object",
+        "mechanism"
+      ],
+      "frameCount": 10,
+      "frameOrder": "ascending",
+      "framePixelWidth": 52,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "welsh-corgi",
+      "resourceName": "runner_welsh-corgi",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Welsh Corgi",
+        "zh-Hans": "威尔士柯基犬",
+        "ja": "ウェルシュ・コーギー",
+        "ko": "웰시 코기"
+      },
+      "isTemplate": true,
+      "tags": [
+        "animal",
+        "dog"
+      ],
+      "frameCount": 7,
+      "frameOrder": "ascending",
+      "framePixelWidth": 61,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    },
+    {
+      "id": "wind-chime",
+      "resourceName": "runner_wind-chime",
+      "author": "Takuto Nakamura (Kyome22)",
+      "displayName": {
+        "en": "Wind Chime",
+        "zh-Hans": "风铃",
+        "ja": "風鈴",
+        "ko": "풍경"
+      },
+      "isTemplate": true,
+      "tags": [
+        "object"
+      ],
+      "frameCount": 8,
+      "frameOrder": "ascending",
+      "framePixelWidth": 25,
+      "framePixelHeight": 36,
+      "source": "RunnerGallery"
+    }
+  ]
+}

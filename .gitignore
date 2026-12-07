@@ -23,6 +23,10 @@ Pods/
 Carthage/Build/
 Carthage/Checkouts/
 
+# Python
+__pycache__/
+*.pyc
+
 # macOS
 .DS_Store
 **/.DS_Store

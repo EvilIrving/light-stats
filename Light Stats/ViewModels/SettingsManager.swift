@@ -50,6 +50,8 @@ protocol SettingsManaging: ObservableObject {
     var isGrandfathered: Bool { get }
     var displayBrightnessControlEnabled: Bool { get set }
     var finderMenuEnabled: Bool { get set }
+    var statusBarRunnerEnabled: Bool { get set }
+    var statusBarRunner: StatusBarRunnerConfiguration { get set }
 }
 
 @MainActor
@@ -371,6 +373,8 @@ final class SettingsManager: ObservableObject, SettingsManaging {
     @Published var lastIgnoredVersion: String {
         didSet { save(lastIgnoredVersion, for: .lastIgnoredVersion) }
     }
+    @Published var statusBarRunnerEnabled: Bool { didSet { save(statusBarRunnerEnabled, for: .statusBarRunnerEnabled) } }
+    @Published var statusBarRunner: StatusBarRunnerConfiguration { didSet { save(statusBarRunner.json, for: .statusBarRunner) } }
 
     lazy var popoverSlice = PopoverSettingsSlice(
         appTheme: appTheme,
@@ -522,6 +526,8 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         case cleanupPanelHotKey = "settings.cleanupPanelHotKey"
         case activationCode = "settings.activationCode"
         case isGrandfathered = "settings.grandfathered"
+        case statusBarRunnerEnabled = "settings.statusBarRunnerEnabled"
+        case statusBarRunner = "settings.statusBarRunner"
     }
 
     // MARK: - Init
@@ -650,6 +656,8 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         // 激活码：冷启动默认未激活（无高级功能解锁）。
         activationCode = defaults.string(forKey: Key.activationCode.rawValue)
         lastIgnoredVersion = defaults.string(forKey: Key.lastIgnoredVersion.rawValue) ?? ""
+        statusBarRunnerEnabled = defaults.object(forKey: Key.statusBarRunnerEnabled.rawValue) as? Bool ?? false
+        statusBarRunner = .decode(json: defaults.string(forKey: Key.statusBarRunner.rawValue))
 
         // Only mirror to the shared App Group container for the real UserDefaults store so
         // isolated unit-test instances never mutate the host machine's Finder extension state.
@@ -671,7 +679,9 @@ final class SettingsManager: ObservableObject, SettingsManaging {
             showCPU = true
         }
     }
+}
 
+extension SettingsManager {
     func diagnosticSettingsSnapshot() -> [String: String] {
         [
             "theme": appTheme.rawValue,
@@ -690,15 +700,12 @@ final class SettingsManager: ObservableObject, SettingsManaging {
             "scrollReverseEnabled": String(scrollReverseEnabled),
             "keepAwakeEnabled": String(keepAwakeEnabled),
             "findMouseEnabled": String(findMouseEnabled),
-            "presentationCursorStyle": presentationCursorStyle.rawValue
+            "presentationCursorStyle": presentationCursorStyle.rawValue,
+            "statusBarRunnerEnabled": String(statusBarRunnerEnabled),
+            "statusBarRunner": statusBarRunner.runnerID,
+            "statusBarRunnerMetric": statusBarRunner.driverMetric.rawValue
         ]
     }
-
-}
-
-// MARK: - Helpers
-
-extension SettingsManager {
     /// True when `value` is an optional in its `.none` state.
     static func isNilOptional<T>(_ value: T) -> Bool {
         let mirror = Mirror(reflecting: value)
@@ -779,6 +786,8 @@ private extension SettingsManager {
         case .cleanupPinnedApps:
             let count = (value as? [String])?.count ?? 0
             return "count=\(count)"
+        case .statusBarRunner:
+            return StatusBarRunnerConfiguration(json: value as? String ?? "")?.diagnosticSummary ?? "<unreadable>"
         default:
             return String(describing: value)
         }
