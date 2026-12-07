@@ -568,6 +568,166 @@
 
           <article class="log-item">
             <div class="log-head">
+              <h2>1.11.2</h2>
+              <span class="log-date">7 Dec 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.11.2.dmg">Get</a>
+            </div>
+            <h3>Fixed</h3>
+            <ul>
+              <li>The force-quit confirmation could not be clicked. Clicking it counted as clicking outside the panel, so the panel closed and the confirmation was left stranded; a panel now stays up while its own alert or child window is showing.</li>
+              <li>An app that takes longer than two seconds to quit was reported as unresponsive and offered a force quit. Chromium and Electron apps routinely take two to four seconds to finish closing, so the wait is five seconds now, and an app that quits on its own closes the alert.</li>
+              <li>Zombie processes and children that already exited are no longer counted while waiting for an app to quit.</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>Dragging and snapping a window stays responsive while the app enumerates windows in the background: interactive work now runs ahead of background inventory.</li>
+              <li>AI usage providers fail and back off independently. A provider that cannot be read no longer delays or blanks the others, and it retries less often instead of on every cycle.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.11.1</h2>
+              <span class="log-date">4 Dec 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.11.1.dmg">Get</a>
+            </div>
+            <h3>Added</h3>
+            <ul>
+              <li>Background processes are attributed through launchd job names, script arguments, and working directories, so a helper started by a script shows the product it belongs to instead of sitting under Unattributed.</li>
+              <li>A process started by an interpreter — a script run through <code>python</code>, <code>node</code>, or a shell — is labelled from its own arguments rather than from the interpreter.</li>
+              <li>Same-named tmux sessions inherit their owner, so a session's processes are not left unattributed.</li>
+            </ul>
+            <h3>Fixed</h3>
+            <ul>
+              <li>System extensions installed under <code>/Library/SystemExtensions</code> resolve to their own bundle, so their processes find an owner.</li>
+              <li>Processes that have exited but have not been reaped no longer appear in the list.</li>
+              <li>Executables in <code>/bin</code> count as system paths instead of being reported as having no owner.</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>In Cleanup, clicking anywhere on an application row expands it, matching the pinned group.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.11.0</h2>
+              <span class="log-date">2 Dec 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.11.0.dmg">Get</a>
+            </div>
+            <h3>Added</h3>
+            <ul>
+              <li>Cleanup's pinned group gets its own top section, with a hover pin button and a spring-physics drag to pin or unpin an app.</li>
+              <li>General Settings exposes a Labs panel when Beta updates are enabled, so experimental switches can be toggled without reinstalling.</li>
+            </ul>
+            <h3>Fixed</h3>
+            <ul>
+              <li>Cleaning Mode blocks ordinary keys, media, brightness and volume keys, trackpad gestures, and ⌘Tab / ⌘⌥Esc / ⌘Q while it is on, and suspends the app's own shortcuts and Find My Mouse for the duration.</li>
+              <li>Quitting from Cleanup waits two seconds, polling for a graceful exit and cleaning up orphaned children instead of escalating main apps to a force quit; force quit stays an explicit confirmation.</li>
+              <li>Pinning a second app no longer drops the members already pinned, and the simulated memory-pressure cleanup is gone because it did nothing.</li>
+              <li>Fixed a race on the ⌘Tab switcher's panel frame and negative caching for window thumbnails.</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>The three dynamic themes render offline optical plates on Core Animation layers that stop completely when the panel is hidden or Reduce Motion is on.</li>
+              <li>System metric collection, fanless detection, launchd attribution, and memory accounting move off the main thread; the popover skips redrawing while closed.</li>
+              <li>Diagnostic logging caps its memory growth, and exported reports now include event-tap timeouts, Accessibility queue latency, and a runtime snapshot.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.10.2</h2>
+              <span class="log-date">29 Nov 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.10.2.dmg">Get</a>
+            </div>
+            <h3>Fixed</h3>
+            <ul>
+              <li>Antigravity usage reported "credentials not found" while the account was signed in. The CLI moved its credential between the Keychain and a file under <code>~/.gemini/antigravity-cli/</code>; both stores are read now and the fresher grant wins.</li>
+              <li>A missing, half-written, or malformed credential file reads as absent instead of disturbing the valid grant in the other store.</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>A failed quota request records its real status code and network error code in the diagnostic journal; a bare "network error" appears only when the cause is genuinely unknown.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.10.1</h2>
+              <span class="log-date">21 Nov 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.10.1.dmg">Get</a>
+            </div>
+            <h3>Fixed</h3>
+            <ul>
+              <li>Cursor usage shows numbers again. Cursor encrypts its sign-in credential into the Keychain, so the credential is now unlocked the way Cursor's own app unlocks it and the usage endpoint is called directly, with no browser cookie involved.</li>
+              <li>A refused Keychain read says what needs to be allowed instead of being collapsed into "the credential is wrong".</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>Accounts on the older billing get a usage total on the Cursor card, matching Cursor's own dashboard; unified accounts still show a single weekly bar.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.10.0</h2>
+              <span class="log-date">11 Nov 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.10.0.dmg">Get</a>
+            </div>
+            <h3>Added</h3>
+            <ul>
+              <li>The ⌘Tab window switcher, with window management on: Tab moves between apps, the arrows between their windows, and releasing Command switches to the selection. Its layout can be changed to a grid that lays the whole session's windows out in one net.</li>
+              <li>Window thumbnails, so preview cards show the real picture. They need Screen Recording; without it a card is still a titled stand-in.</li>
+              <li>Windows on another Space are listed, brought forward, and captured.</li>
+              <li>Permission prompts became a drag-to-grant guide: drop the Light Stats icon into the Settings list, the card docks beside the Settings window you are using, and it finishes itself once the grant arrives — saying so when a restart is needed.</li>
+            </ul>
+            <h3>Changed</h3>
+            <ul>
+              <li>The built-in restricted list always applies, so media players, games, remote desktops, and full-screen windows can no longer be moved. The settings page only accepts your own extra exclusions.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.9.13</h2>
+              <span class="log-date">30 Oct 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.9.13.dmg">Get</a>
+            </div>
+            <h3>Added</h3>
+            <ul>
+              <li>Antigravity's Gemini weekly allowance is filled in from the CLI's own usage panel, so the weekly window no longer goes missing.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.9.12</h2>
+              <span class="log-date">28 Oct 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.9.12.dmg">Get</a>
+            </div>
+            <h3>Fixed</h3>
+            <ul>
+              <li>Every Antigravity allowance gets its own row, so the 5-hour and weekly windows no longer hide each other.</li>
+              <li>The pools are labelled Gemini and Other (Claude, GPT and the other third-party models) instead of presenting two separate allowances as one.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
+              <h2>1.9.11</h2>
+              <span class="log-date">28 Oct 2026</span>
+              <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.9.11.dmg">Get</a>
+            </div>
+            <h3>Fixed</h3>
+            <ul>
+              <li>Antigravity's Gemini usage is visible again instead of staying pinned at 100% / 5 hours.</li>
+              <li>Gemini and Claude/GPT are two independent allowances, so they show as two rows with their own usage and reset times rather than one collapsed number.</li>
+            </ul>
+          </article>
+
+          <article class="log-item">
+            <div class="log-head">
               <h2>1.9.10</h2>
               <span class="log-date">25 Oct 2026</span>
               <a class="log-get" href="https://download.onecat.dev/Light-Stats-1.9.10.dmg">Get</a>
