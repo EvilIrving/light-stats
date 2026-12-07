@@ -264,8 +264,7 @@ extension WindowManagementCoordinator {
     }
 
     @objc private func openWindowManagementSettings(_ sender: NSMenuItem) {
-        NSApp.activate(ignoringOtherApps: true)
-        NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
+        SettingsWindowOpener.open(category: .windowManagement)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {

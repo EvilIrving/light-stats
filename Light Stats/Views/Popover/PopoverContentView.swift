@@ -163,6 +163,9 @@ struct PopoverContentView: View {
         .id("\(localization.currentLanguage.rawValue)/\(settings.appTheme.rawValue)")
         .appThemed(settings.appTheme)
         .focusable(false)
+        .onAppear {
+            SettingsWindowOpener.register { openSettingsAction() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .popoverSelectTab)) { notification in
             guard let tab = notification.userInfo?["tab"] as? Int else { return }
             selectedTab = tab
@@ -226,10 +229,8 @@ struct PopoverContentView: View {
     }
 
     private func openSettings() {
-        (NSApp.delegate as? AppDelegate)?.closePanel()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            openSettingsAction()
-        }
+        SettingsWindowOpener.register { openSettingsAction() }
+        SettingsWindowOpener.open()
     }
 
     // MARK: - Toolbar Icons (hover only, tooltip rendered at root level)
