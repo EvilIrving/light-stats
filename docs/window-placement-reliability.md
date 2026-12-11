@@ -1,12 +1,6 @@
-# 窗口摆放的可靠性：几何、写入，与"官方那条路"的关系
+# 窗口摆放的可靠性：几何、写入，与系统原生平铺的关系
 
-> 状态（2026-09-17，本机 macOS 26.4）：**几何层已加固并覆盖测试**（见"六、测试网"与"七、实施结果"）；
-> **台前调度未实测**；诊断日志、原生命令优先级、超宽屏比例三项未做。
->
-> 结论先行：**"官方更稳"不是因为它 bug 少，而是因为它根本不自己算几何** —— 它按下窗口自己
-> AppKit 平铺代码对应的菜单项，坐标由窗口自己算。所以要比的不是稳定性，而是"自己算坐标"这件
-> 事在三个层次上的可靠性。其中几何层我们可以做到和它一样、并且**能被测试证明**；App 行为层
-> 我们永远赢不过它；目前已知的几何差异只剩台前调度一处，且**尚未实测**。
+**"系统原生平铺更稳"不是因为它 bug 少，而是因为它根本不自己算几何** —— 它按下目标窗口自身 AppKit 平铺代码对应的菜单项，坐标由窗口自己算。自己算坐标与写 frame 的可靠性分三个层次：几何层可以做到与系统一致并由矩阵测试穷举证明；App 自身最小尺寸与自绘限制只能顺应或交由系统菜单项处理；目前唯一尚未实测核对的几何变量是台前调度开启时的侧边条占用。
 
 ## 一、两条路径
 
@@ -68,26 +62,13 @@ Accessibility 坐标与 `NSScreen` 坐标都是**点**，不是像素：
 它是**整个桌面空间的原点**，位于主屏（带菜单栏那块）左上角。所以主屏左边那块屏的 `x` 是负数，
 主屏上方那块屏的 `y` 是负数。每次 Accessibility ↔ Cocoa 转换都要问"以哪块屏的高度为基准"。
 
-### 4.2 曾经的缺陷与既往 bug
+### 4.2 主屏 `frame.maxY` 单一真相源
 
-历史上这里出过一次真实故障：有外接屏排在主屏上方时，基准取成了"最高的那块屏"，于是**所有窗口
-整体偏移了那块屏的高度**（`WindowSnapGeometryTests` 的注释记录了这次故障）。规则随后被写死为
-"必须是主屏的 `frame.maxY`"。
+当有外接屏排在主屏上方时，若参考高度误取"最高的那块屏"，所有窗口会整体偏移上方屏幕的高度。因此翻转基准固定为**系统显示器列表第一块屏（主屏）的 `frame.maxY`**，与它的 `origin` 是否在 `(0,0)` 无关：
 
-但同一个事实仍有两处独立写法（本次修复前）：
-
-```swift
-// 一：找原点在 (0,0) 的那块屏，找不到就兜底 0
-static func flipReferenceMaxY() -> CGFloat {
-    cachedScreens().first { $0.frame.origin == .zero }?.frame.height ?? 0
-}
-// 二：系统列表里的第一块屏
-let reference = systemScreens.first?.frame.maxY ?? 0
-```
-
-正常配置下两者相等（主屏原点就是 `(0,0)`），所以一直没暴露。风险在于：兜底值 `0` 一旦真的走到，
-**所有坐标翻转全错**，而它是 `toCocoa` / `toAccessibility` 的唯一来源 —— 错一次预览框和实际落点
-就会分家。
+- `ScreenGeometryProvider.Snapshot { screens, referenceMaxY }` 将屏幕几何与翻转参考高度一同缓存，消除多处各自推导参考高度的分叉。
+- `ScreenGeometryProvider.referenceMaxY(cocoaFrames:)` 固定读取 `cocoaFrames.first?.maxY ?? 0`。
+- `ScreenGeometryProvider.snapshot(cocoaFrames:)` 直接从 Cocoa 矩形数组生成按 Accessibility 空间排序的快照，纯函数可脱离 `NSScreen` 单测。
 
 ## 五、台前调度：未实测
 
@@ -126,7 +107,7 @@ WindowSnapGeometry.flip(_:aboutMaxY:)
 SnapGridGeometry.frame(for:in:margins:)
 WindowPlacementEngine.resolvedFrame(for:screen:margins:currentSize:preferredSize:)
 ScreenGeometryProvider.referenceMaxY(cocoaFrames:)
-ScreenGeometryProvider.snapshot(cocoaFrames:)          // 本次新增
+ScreenGeometryProvider.snapshot(cocoaFrames:)
 ```
 
 所以"接四块屏"不是测试的前提。`LightStatsTests/ScreenGeometryMatrixTests.swift` 用一组虚构排列
@@ -154,23 +135,9 @@ ScreenGeometryProvider.snapshot(cocoaFrames:)          // 本次新增
 | `testTransferBetweenDisplaysWithDifferentAspectRatios` | 16:9 → 32:9 保比例且不越界 |
 | `testDragBoundariesUseTheVisibleTopAndThePhysicalSides` | 顶边量可视区、左右量物理边 |
 
-官方那条路是黑盒，测不了。这是"能不能更稳"里唯一我们占优的部分。
+系统原生路径是黑盒，无法单测；纯函数矩阵测试是自有几何引擎可被严格证明的部分。
 
-## 七、实施结果（2026-09-17）
-
-**已做**：统一翻转参考高度。
-
-- `ScreenGeometryProvider` 新增 `Snapshot { screens, referenceMaxY }`，缓存连参考高度一起存 ——
-  消除"同一事实两处独立假设"。
-- 新增纯函数 `referenceMaxY(cocoaFrames:)`：**系统列表第一块屏的 `frame.maxY`**，刻意不看 origin。
-- 新增纯函数 `snapshot(cocoaFrames:)`：Cocoa 矩形数组 → Accessibility 空间排序快照，不再依赖
-  `NSScreen`。
-- 删除无调用方的 `screens()`，以及只为它服务的 `SnapScreenGeometry.init(screen:referenceMaxY:index:)`。
-
-**验证**：`ScreenGeometryMatrixTests` 11/11 通过；全量 `./script/test.sh` 675/675 通过；两个文件
-`swiftlint lint --strict` 干净。
-
-## 八、未做项
+## 七、待办与边界
 
 | 项 | 不做的后果 |
 |---|---|

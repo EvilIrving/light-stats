@@ -1,10 +1,8 @@
-# 腾讯电脑管家 macOS 版实现拆解（v2）
+# 腾讯电脑管家 macOS 版静态拆解档案
 
-> 状态：v2 重写（2026-09-14）。对象为本机 `/Applications/腾讯电脑管家.app`，`com.tencent.aegis` 18.2.1.0。
+> 对象：`/Applications/腾讯电脑管家.app`（`com.tencent.aegis` 18.2.1.0，静态拆包日期 2026-09-14）。
 >
-> **与 v1 的差异**：v1 是"能借什么 + 为什么不能借"的清单，其中若干条否决理由建立在 `AGENTS.md` 的 *Default form (zero-intrusion)* 冷启动清单与 `PRODUCT.md` 的"零三方依赖 / 无特权 helper / 无遥测"之上。这两份文档已被放宽（冷启动清单整节删除、`zero third-party dependencies`、`No privileged helper`、`No remote telemetry`、`distrust tools that phone home` 均已移除）。**v1 的"不可做"结论因此失效**，本文重做：先把他们每个模块**到底怎么实现**讲清楚，再按当前约束重排取舍，最后给出我们的代码骨架。
->
-> **方法边界**：静态拆包。读 `Info.plist` / entitlements / 本地化字符串 / `Resources/` 数据文件 / `otool -L` 链接关系 / `nm -a` 的 ObjC 类名 / `nm -u` 的**导入符号** / `strings -a`。**没有反编译，不复制其代码**。
+> **方法边界**：纯静态元数据拆包——读取 `Info.plist`、entitlements、本地化字符串、`Resources/` 数据文件、`otool -L` 链接关系、`nm -a` ObjC 类名、`nm -u` 导入符号与 `strings -a`。**未反编译，不复制其任何代码，仅作为独立竞品工程模式与系统 API 选型的静态参考档案。**
 >
 > 标注约定：**事实** = 直接读出的符号、字符串、文件结构；**【推断】** = 由多个事实组合推出的机制；**【未验证】** = 无法从包内证实。
 
@@ -318,7 +316,7 @@ UI 三型（`loginItem.type.appItem/service/system`）、四态筛选（`all/ena
 
 ### 7.4 代价
 
-需要 **完全磁盘访问**（他们整套 `fda.*` 引导文案就是为此），且采集进程必须常驻。这两条现在不再是我们的硬性禁令，但是真实成本：多一个开机进程、多一条权限、多一套"XPC 不可用 → 共享库 → DNC"的降级链。
+需要 **完全磁盘访问**（他们整套 `fda.*` 引导文案就是为此），且采集进程必须常驻。这意味着多一个开机常驻进程、多一条高敏感系统权限，以及一套"XPC 不可用 → 共享库 → DNC"的跨进程降级维护成本。
 
 ---
 
@@ -404,142 +402,21 @@ UI 三型（`loginItem.type.appItem/service/system`）、四态筛选（`all/ena
 
 ---
 
-## 十二、按当前约束重做的取舍
+## 十二、对 Light Stats 的架构对照与取舍边界
 
-`AGENTS.md` 的 *Default form (zero-intrusion)* 整节已删除，`zero third-party dependencies`、`No privileged helper`、`No remote telemetry` 三句也已移除。下面按**现行**约束重排（✅ 建议做 / ⚠️ 可做但有明确代价 / ❌ 不建议）。
-
-| 能力 | 他们的实现 | 我们的代价 | 判定 |
-|---|---|---|---|
-| 菜单栏宽度/刘海防护 | `safeAreaInsets` + 一次性提示 | 几乎为零，且修的是我们**现存缺陷** | ✅ 最先做 |
-| 规则即数据（含谓词树） | `AECleanFilterTree` + `.enc` | 明文 JSON + 加载器 + 单测 | ✅ 做（**不要**加密、不要远程下发） |
-| 三级降级链 | Daemon → Authorization → 本地 | 先只做"本地 + 明确文案" | ✅ 做降级与文案，暂不做特权级 |
-| 删后校验 | `post-delete verify failed` | 几行代码 | ✅ 做 |
-| 三道安全闸 | `protected_paths.plist` 等 | 一个纯函数 + 单测 | ✅ 做 |
-| 对账循环 | `reconcileMonitorStates` | 一个 `reconcile()` + timer | ✅ 做 |
-| 启动项只读清单 | BTM + LaunchAgents + launchctl | 解析器 + fixtures | ✅ 做（BTM 段需 FDA，先跳过） |
-| 权限文案分版本 + 落地自检 | 5 条权限链 + 失败分型 | 文案表 + `/Applications` 检查 | ✅ 做 |
-| 废纸篓体积 | FSEvents + 体积提醒 | 按需测量（可借 #8 Spotlight 思路） | ✅ 做（不引 FSEvents） |
-| **计费网络判断** | `Metered -> unmetered, triggering silent download` | `NWPathMonitor.isExpensive` | ✅ 做（小而明确） |
-| 网络测速（原生） | `AESpeedTestEngine` + 自家 CDN 载荷 | 新端点 + 隐私政策 | ⚠️ 用户触发即可，端点用我们已有 R2 |
-| 隐私访问监控 | CoreAudio/CMIO + 日志谓词 + 常驻进程 + 共享库 | FDA + 第 4 个进程 + 降级链 | ⚠️ 现在允许了，但这是"产品要不要变成隐私工具"的决策，不是技术问题 |
-| root 特权 helper | LaunchDaemon + XPC + 签名校验 | 公证流程 + 安装 UX + 卸载残留 | ⚠️ 只在出现"必须特权"的真实需求时做；目前没有 |
-| 独立菜单栏宿主进程 | `AEMonitor` 121 MB | 拆进程 + 状态同步 + 两倍内存 | ❌ 我们的单进程 + 单 item 更省 |
-| 第三方依赖（Lottie/Masonry/WCDB…） | 157 MB `Library/` | 我们目前零依赖、无 SPM | ⚠️ 只在校验"手写成本确实高"时引入（如本地 DB） |
-| 遥测（Bugly/AEShark/rqd） | 全链路 | 隐私政策 + 用户信任成本 | ❌ 现状（无遥测）是我们的差异点，不要在未获明确要求时引入 |
-| 加密规则 + Shiply 远程下发 | `.enc` + `rdelivery` | 破坏可审计性 | ❌ |
-| 更新结果上报里带 `competitorInfo` | 事实 | — | ❌ 明确不抄 |
-| ES 系统扩展做文件保护 | `es_*` 一整套 | 用户批准 + 重启 + 内核级责任 | ❌ 超出"监控"产品范围 |
-| H5 混合 UI / JSBridge | `ae_bridge.js` | 我们是原生产品 | ❌ |
-
----
-
-## 十三、落地实现方案（我们的代码骨架）
-
-沿用现有分层（`Views → ViewModels → Services → Models`，`Utilities` 无 app 知识），纯逻辑必须可单测，四语言本地化同步，`swiftlint lint --strict`（行宽 140 / 函数体 90 行 / 文件 800 行）。
-
-### 13.1 `MenuBarBudget` + `MenuBarGeometry`（刘海与宽度预算）
-
-现状缺陷：`Views/StatusBar/StatusBarView.swift` 的 `calculateWidth(settings:)` 只有 `max(width, 20)` 下限；`AppDelegate.swift` 两处直接把宽度赋给 `statusItem.length`，无预算约束。九项全开约 295 pt。
-
-```swift
-// Models/MenuBarBudget.swift —— 宽度真源（从 StatusBarView.Layout 迁出），纯函数
-nonisolated enum MenuBarMetric: String, CaseIterable, Sendable {
-    case logo, health, cpu, gpu, memory, disk, network, fan, battery
-    var width: CGFloat { get }        // logo 16 / health 27 / cpu·gpu·memory 26 / disk 46 / network 56 / fan 22 / battery 34
-    var dropRank: Int { get }         // 装饰类 0…3，数据类 4…8（cpu 最后）
-}
-
-nonisolated struct MenuBarBudget: Sendable {
-    struct Fit: Sendable, Equatable {
-        let metrics: [MenuBarMetric]; let compact: Bool; let width: CGFloat
-        let dropped: [MenuBarMetric]; let isOverBudget: Bool
-    }
-    static func width(of metrics: [MenuBarMetric], compact: Bool) -> CGFloat
-    static func fit(_ enabled: [MenuBarMetric], budget: CGFloat) -> Fit
-}
-
-// Utilities/MenuBarGeometry.swift —— 只看 NSScreen
-nonisolated enum MenuBarGeometry {
-    /// 纯函数重载：测试直接喂值，NSScreen 版本只是取值转发（避开"UI 不可测"）
-    static func hasNotch(safeAreaTop: CGFloat, leftArea: NSRect?, rightArea: NSRect?) -> Bool
-    static func hasNotch(on screen: NSScreen) -> Bool
-    static func safeLeftBound(for screen: NSScreen) -> CGFloat   // auxiliaryTopRightArea?.minX ?? 0
-}
-```
-
-接线（复用现有 `updateStatusItem` 路径，不新增定时器）：映射 `settings.showXxx → [MenuBarMetric]` 留在 View 层（`StatusBarView.enabledMetrics(settings:)`），预算与丢弃顺序留在纯函数里；`DispatchQueue.main.async` 之后再读 `button.window?.screen` 做越界检测（首次布局前 `window` 为 `nil`）。
-
-单测 `MenuBarBudgetTests`：全开宽度等于手算常量；差 1 pt 丢 logo；极端不足时 `compact == true` 且**数据指标一个不少**、`isOverBudget == true`；无刘海不得改变指标顺序。
-
-### 13.2 规则数据化 + 谓词树（借 §十一 #1 #2）
-
-- `Resources/AppFilterRules.json`（`schemaVersion` + 条目带 `enabled` / `note`），把 `ViewModels/SystemAppFilter.swift` 里那些**被注释掉的条目**改成 `enabled: false` —— 决策理由终于有了存储位置。
-- `Models/AppFilterRules.swift`（`Sendable` + `matchesWatchList`）+ `Services/AppFilterRulesLoader.swift`（失败 → `builtInFallback` + `DiagnosticLogService` 记 `reasonCode`）。**不做** `UsageProviderRegistry` 数据化（descriptor 带闭包，数据化会丢编译期类型安全）。
-- 若将来规则复杂度上升（多条件、按类型组合），再引入 `FilterTree{ And, Or, Leaf(column, relation, value, action) }` 这一层；现在只有"路径 + 通配"需求，先用扁平结构。
-- 单测：解码真实 bundle 资源（防漂移，参考 `FinderMenuTemplateTests`）、`enabled: false` 不命中、`schemaVersion` 高于已知 → 兜底。
-
-### 13.3 `ProtectedPathPolicy`（借 #4 #5）
-
-`Resources/ProtectedPaths.plist`（`version` + `critical` / `protected` / `caution` + `protectedBundleIds`）+ `Models/ProtectedPathPolicy.swift`：
-
-```swift
-nonisolated struct ProtectedPathPolicy: Sendable {
-    static let `default`: ProtectedPathPolicy            // 资源缺失时的保守兜底
-    func tier(forPath: String) -> ProtectionTier         // prefix 边界：== 或 hasPrefix(rule + "/")
-    func tier(forBundleId bundleId: String?) -> ProtectionTier
-    func allowsRemoval(path: String, bundleId: String?, userConfirmed: Bool) -> Bool
-}
-```
-
-接线：`AppMemoryManager` 终止前判定（Finder / Dock / SystemUIServer / 自身恒为 critical）；`Services/FinderMenuFileService.swift` 的 `transfer(paths:to:move:)` 对**源**做 tier 检查（当前完全无分级，`moveItem` 也非废纸篓）；错误文案区分"受系统保护"与"权限不足"。
-
-单测：`/Library` 不匹配 `/LibraryFoo`；`/etc`→`/private/etc` 因 `/private` 为 critical 而判 critical（**有意的过度保护**，写进注释与测试）；`com.apple.*` 按 `.` 边界匹配。
-
-### 13.4 `LoginItemParser`（只读清单）
-
-`Models/LoginItem.swift` + `Services/LoginItemParser.swift`（纯解析：plist → `ProgramArguments[0]` → `Program` → `BundleProgram` 回退；`launchctl list` 的 `-` 容忍；`owningApp(forProgramPath:)` 向上找最近 `.app`）+ `Services/LoginItemInventoryService.swift`（`actor`，目录扫描 + TTL 缓存）。**只读**，禁用不做；UI 明示"BTM 托管项（含 Light Stats 自身）不在列表"，并显式注入自身那一行。
-
-### 13.5 `TrashUsageService`（借 #8）
-
-```swift
-nonisolated enum TrashUsageService {
-    struct Usage: Sendable, Equatable { let bytes: UInt64; let isPartial: Bool }
-    static func measure(at url: URL, entryLimit: Int = 200_000, timeBudget: TimeInterval = 0.15) -> Usage
-}
-```
-
-`FileManager.enumerator` + `.totalFileAllocatedSizeKey`（回退 `fileAllocatedSize` → `fileSize`），不跟随符号链接，超预算返回 `isPartial`（UI 显示 `≥`）。**不进 `MonitorSampler.collect()`**，只在面板打开时按需 + 30 s TTL。若废纸篓条目数极大，可先试 `NSMetadataQuery`（Spotlight 覆盖 `~/.Trash` 时）再兜底遍历——这正是他们 `AECleanBigFileScanner` 的思路。
-
-### 13.6 计费网络判断（借 §十）
-
-`Services/UpdateService.swift` 的 `download(_:onProgress:)` 目前直接 `session.bytes(from:)`，全仓无 `NWPathMonitor` / `isExpensive`。加一层：`NWPathMonitor` 判定 `isExpensive || isConstrained` → 自动检查/自动下载时跳过并提示"当前为计费网络"，用户手动触发时照常。单测把"是否允许自动下载"抽成纯函数 `UpdateNetworkPolicy.shouldAutoDownload(path:)`。
-
-### 13.7 对账循环（借 #6）
-
-适用对象：`ScrollDirectionService` / `DefaultInputSourceService` / `DisplayControlManager` / `FindMouseCoordinator` —— 这些服务都持有"开关状态 ↔ 运行状态"两套真相。加一个统一的 `reconcile()`：由 `didWakeNotification` + 低频 timer 触发，期望态来自 `SettingsManager`，多停缺起，并记 `DiagnosticLogService`（`reasonCode` 区分"缺失"与"多余"）。
-
-### 13.8 权限文案表（借 §九）
-
-`Models/PermissionGuide.swift`（`steps(for:version:)` + `settingsURL(for:)`）+ `Utilities/BundleLocation.swift`（当前副本不在 `/Applications` 且已存在安装副本 → 警告；纯本地开发不打扰）。只写我们亲手在对应系统版本上确认过的路径；表是数据，未来版本 = 改表 + 加断言。
-
----
-
-## 十四、路线图
-
-| 阶段 | 内容 | 验收 |
+| 能力或架构决策 | 腾讯电脑管家的做法 | Light Stats 的取舍与现状 |
 |---|---|---|
-| **M0** | 13.1 刘海/宽度预算；13.8 权限文案表 | `MenuBarBudgetTests` / `PermissionGuideTests` 全绿；有刘海机器上 `button.window.frame.minX >= safeLeftBound` |
-| **M1** | 13.2 规则数据化（`SystemAppFilter` → JSON + 谓词结构预留） | 原 `SystemAppFilterTests` 4 条不改仍过；新增解码/兜底/前向兼容用例 |
-| **M2** | 13.3 分级保护 + 删后校验；13.6 计费网络 | `ProtectedPathPolicyTests`、`UpdateNetworkPolicyTests`；Finder 与自身进程不可结束 |
-| **M3** | 13.4 启动项只读清单 | `LoginItemParserTests`；与 `launchctl list` 人工比对一致 |
-| **M4** | 13.5 废纸篓体积；13.7 对账循环 | `TrashUsageServiceTests`；采样耗时无回归 |
-| **M5（需拍板）** | 隐私监控 / 网络测速 / 特权 helper / 第三方依赖 | 逐项单独评审 |
-
-每阶段结束跑 `./script/test.sh` 与 `swiftlint lint --strict`；新增 `Resources/` 文件要同步 `AGENTS.md` / `CLAUDE.md` 的 Layout 段（两文件互为镜像）。
+| 进程模型 | 主 App + `AEMonitor`（121 MB）+ `AEAgentMonitor` + `AEClawAssistor` + root `AEDaemon` + ES 系统扩展 | **不拆常驻辅助进程**：单主进程（`LSUIElement`）+ 按需系统托管的 `FinderMenuExtension.appex`，无特权 LaunchDaemon、无 EndpointSecurity 扩展 |
+| 进程内存与 SMC 采集 | `proc_listallpids` + `proc_pidinfo` + `proc_pid_rusage`；SMC 失败回退 root daemon XPC | 进程内直读 `proc_pid_rusage(RUSAGE_INFO_V4)` `ri_phys_footprint`（`ProcessSampler`）与 IOKit SMC（`SMCInfo`），不建跨进程温度回退链 |
+| 后台进程归属识别 | BTM（需 FDA）+ `LaunchAgents` plist 扫描 + `launchctl` | `LaunchdJobRegistry` + `BackgroundOwnerPolicy`（不申 FDA，结合已安装应用 bundle 与 launchd job 归因） |
+| 动作校验（不盲信返回值） | 删除后校验文件是否仍存在（`post-delete verify failed`） | 同理采用状态回读确认：窗口摆放写完读回 frame（`WindowPlacementEngine`）、应用隐藏/恢复读回真实 `isHidden`（`WindowVisibilityService`）、进程终止前后复核 `(PID, BSD start time)` |
+| 权限引导 | 按系统版本分列的引导步骤与 `/Applications` 落地自检 | `PermissionGuideCenter` 贴靠系统设置窗口飞行引导 + 图标拖拽授权，更新器在下载前拦截只读/AppTranslocation 路径 |
+| 自动更新完整性 | `AEUpdater.app` + MD5 校验 | 自研 `UpdateService` + `UpdateInstallerService`：R2 `.sha256` + `codesign --verify --deep --strict` + `spctl --assess` + `TeamIdentifier` 四重校验与失败自动回滚 |
+| 远程规则下发与云端遥测 | `.enc` 加密规则 + Shiply 热下发 + Bugly/AEShark 埋点（含 `competitorInfo`） | **明确不做**：零遥测、零远程配置下发、零竞品扫描；诊断日志仅存本地且导出脱敏 |
 
 ---
 
-## 十五、复现命令
+## 十三、复现命令
 
 ```bash
 APP="/Applications/腾讯电脑管家.app"

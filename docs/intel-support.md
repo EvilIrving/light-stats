@@ -1,8 +1,6 @@
-# Intel（x86_64）支持 · 现状与恢复手册
+# Intel（x86_64）架构支持与恢复手册
 
-> 状态：Intel 支持已于 **1.9.3** 移除，构建配置为 `ARCHS = arm64`。
-> 本文记录**当时为什么移除**、**具体移除了什么**，以及**如果将来有足够用户呼声，怎么把 Intel 加回来**。
-> 移除前的基线提交：`51b850a`（`git show 51b850a:"<路径>"` 可拿到带守卫的原文）。
+工程构建配置固定为 Apple Silicon 单架构（`ARCHS = arm64`）。本文记录仅支持 `arm64` 的工程依据、恢复 `x86_64` 编译所需的完整改动点、未实现的 Intel 硬件采集缺口，以及应用内自动更新的架构边界。移除 `x86_64` 切片前的参考提交为 `51b850a`（可通过 `git show 51b850a:"<路径>"` 查阅当时的 `#if arch(arm64)` 守卫位置）。
 
 ## 什么时候才该做这件事
 
@@ -126,13 +124,11 @@ git show 51b850a:"Light Stats/Services/DisplayControl/DisplayServiceMatcher.swif
 
 **如果真的要支持 Intel 温度，这里不是加注释就能了事** —— 见下一节第 1 项。
 
-## 4. 文档 / 元数据
+## 4. 文档与元数据
 
-- `AGENTS.md` **和** `CLAUDE.md`（两者是镜像，必须同步改）：
-  `What this app is not` 一节里的 `- No Intel support — ...` 那条
-- `README.md` / `README.zh.md` / `README.ja.md` / `README.ko.md`：
-  各自的 **Requirements** 行 + **Roadmap** 行（四份都要改，别只改英文）
-- `.github/ISSUE_TEMPLATE/bug_report.yml`：`Mac type` 下拉里被删掉的 `- Intel` 选项
+- `AGENTS.md`（`CLAUDE.md` 软链指向同一文件）：更新架构范围与 `What This App Is Not` 中的 `No Intel (x86_64) support` 条目。
+- `README.md` / `README.zh.md` / `README.ja.md` / `README.ko.md`：同步四份文档的 Requirements 与架构说明。
+- `.github/ISSUE_TEMPLATE/bug_report.yml`：在 `Mac type` 下拉列表中补回 `- Intel`。
 
 ---
 
@@ -163,9 +159,8 @@ xcodebuild build -project "Light Stats.xcodeproj" -scheme "Light Stats" \
   -configuration Release -derivedDataPath /tmp/x86-check \
   -destination 'generic/platform=macOS' ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO
 
-# 3. 常规门禁照跑
-swiftlint lint --strict && ./script/validate_localization.sh
-xcodebuild test -project "Light Stats.xcodeproj" -scheme "Light Stats" -destination 'platform=macOS'
+# 3. 常规门禁照跑（本地始终走 test.sh，禁止裸跑 xcodebuild test 以免污染 pkd）
+./script/check.sh
 ```
 
 ---
@@ -174,65 +169,15 @@ xcodebuild test -project "Light Stats.xcodeproj" -scheme "Light Stats" -destinat
 
 **改构建配置只解决「能不能装」。它不解决「怎么发出去」。** 这一节是当时调研的结论，加回 Intel 前必须重读。
 
-## 已发布的 1.9.2 更新器拦不住任何东西
+## 更新器签名闸门不检查 CPU 架构
 
-`UpdateService.verifySignature` 只有四道校验，**没有一道看架构**：
+`UpdateService` 的四道校验均与当前机器 CPU 架构无关：
 
 ```
-codesign --verify --deep --strict     ← 签名有效，与架构无关
-spctl --assess --type execute         ← 问的是签名/公证，不比对当前机器架构
-codesign -dv → TeamIdentifier         ← 团队 ID 相同
 R2 渠道 SHA-256                        ← 哈希一致
+codesign --verify --deep --strict     ← 签名有效，与架构无关
+spctl --assess --type execute         ← 公证通过，不比对宿主机器架构
+codesign -dv → TeamIdentifier         ← 团队 ID 相同
 ```
 
-一个 arm64-only 的包在 Intel 上这四道全过。
-
-## 往渠道标记里加字段也没用
-
-`latest-stable.json` / `latest-beta.json` 的实际形状：
-
-```json
-{"version":"1.9.2","file":"Light-Stats-1.9.2.dmg","notes":"..."}
-```
-
-`ReleaseInfo.Manifest` 只声明了 `version` / `file` / `notes`，Swift 合成的 `Decodable`
-会**静默忽略**多余键。加 `"arch":"arm64"` 老客户端连读都不读。
-
-## 而且更新没有回滚
-
-`UpdateService.installAndRelaunch` 生成的脚本：
-
-```sh
-if /usr/bin/ditto "$SRC" "$DEST.new"; then
-  /bin/rm -rf "$DEST"        # 旧包直接删，没有备份
-  /bin/mv "$DEST.new" "$DEST"
-  /usr/bin/open "$DEST"      # 架构不匹配时这里静默失败
-fi
-```
-
-Intel 用户被更新后会变成：**App 消失、启动不起来、没有退路**，只能手动重装。
-
-## 所以如果将来要「拦住 Intel 用户，让其维持现状」
-
-只能靠**能启动的客户端**去拦，也就是必须**先发一个桥接版**：
-
-1. **桥接版（universal + 闸门）**：保持 universal，在 `UpdateManager.check(userInitiated:)` 开头
-   短路掉 Intel（`checkOnLaunch` 一并短路 → 不请求），
-   About 页给一行说明 + 4 语言文案。这一版是 Intel 的终点站，功能照旧但不再收更新。
-2. **再下一版起 arm64-only。**
-
-残余漏洞（当时决定接受）：**一直停在桥接版之前、从没更新过的 Intel 用户**，
-哪天手动点「检查更新」仍会拿到 arm64-only 并被弄坏 —— 因为那台机器上的客户端里没有闸门，改不了。
-缓解手段只有「arm64-only 先只放 beta 渠道」或「stable 永远保持 universal（等于放弃瘦身）」。
-
-> 当时的决定：**不做桥接版，直接 arm64-only**，理由是 Intel 用户基数很小
-> （macOS 14.6+ 只覆盖 2017–2020 那几代 Intel 机型），且 `autoCheckUpdates` 默认关闭，
-> 只有主动更新的人才会撞上。如果将来要恢复 Intel，这个决定需要重新评估。
-
-# 决策记录
-
-| 时间 | 决定 | 依据 |
-|---|---|---|
-| 1.9.3 | 移除 Intel 支持，`ARCHS = arm64` | 零验证路径 + 两处静默失效；无真机、无 CI；省掉约一半体积 |
-| 1.9.3 | **不做** Intel 更新闸门 / 桥接版 | Intel 基数小、默认关自动更新；不想为小概率再加一个版本 |
-| 1.9.3 | 保留本文 | 有用户呼声时可恢复；没人要求就不动 |
+同时，`ReleaseInfo.Manifest`（`latest-stable.json` / `latest-beta.json`）仅解码 `version`、`file`、`notes`，任何新增字段都会被旧客户端的 `Decodable` 忽略。虽然现行 `UpdateInstallerService` + `UpdateAttemptService` 已具备隐藏同级目录暂存、旧包备份与启动失败回滚保护，但如果将来在恢复 `universal` 后再次切回 `arm64-only`，仍必须先发一个带客户端架构检查闸门的 `universal` 桥接版本（在 `UpdateManager` 中对 `x86_64` 短路更新检查），否则 Intel 机器下载纯 `arm64` 包将无法启动新版本。

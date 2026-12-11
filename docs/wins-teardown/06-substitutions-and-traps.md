@@ -34,7 +34,7 @@
 
 ### 3.1 什么算"一个真窗口"
 
-Wins 用三层过滤，Wins 用三层过滤。我们早期只有"有没有 frame"这一条；现在已按同一结构实现（`SnapWindowEligibility`）： [A]：
+Wins 用三层过滤，我们也按同一结构实现（`SnapWindowEligibility`） [A]：
 
 ```
 第一层  子角色白名单：AXStandardWindow | AXDocumentWindow | AXFloatingWindow
@@ -71,7 +71,7 @@ Wins 用三层过滤，Wins 用三层过滤。我们早期只有"有没有 frame
 
 Wins 四个 mover：`StandardWindowMover`（内含 `bestEffortWindowMover`）、`QuantizedWindowMover`、`BestEffortWindowMover`、`CenteringFixedSizedWindowMover`；`WindowManager` 持有**两条链**：`standardWindowMoverChain` 与 `fixedSizeWindowMoverChain` [A]。
 
-我们曾经是 native-first，代价见主文档。**已改**：自己写 `AXPosition`/`AXSize` 是默认路径；系统菜单项降为 `SnapConfiguration.prefersNativeTiling`，且**只在边距为零时**才走它（系统路径自己会加边距，两者叠加会得出双倍间距）。
+直接写 `AXPosition`/`AXSize`（`WindowPlacementEngine`）是我们的默认路径；系统窗口菜单项降为 `SnapConfiguration.prefersNativeTiling`（仅 `edgeOwner == .system` 时的快捷键/菜单路径启用），且边距固定为零，避免与系统自带平铺边距叠加。
 
 ### 4.2 岛是 `NSPanel`，且必须重写 `constrainFrameRect`
 

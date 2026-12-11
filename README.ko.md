@@ -255,15 +255,14 @@ GitHub Actions는 SwiftLint, 현지화 검증, Release 빌드, 산출물 업로�
 ### 테스트
 
 XCTest 스위트는 `LightStatsTests/`에 있으며 Xcode 프로젝트에 연결되어 있습니다(공유
-`Light Stats` 스킴의 `LightStatsTests` 유닛 테스트 타깃). CI와 아래 명령 모두 이를 실행합니다.
-커버리지는 회귀가 잦은 순수 로직에 집중합니다: `HealthScoreService` 점수 곡선, 설정 기본값,
-그리고 세 가지 AI 사용량 JSON 파서(픽스처는 `LightStatsTests/Fixtures/`).
+`Light Stats` 스킴의 `LightStatsTests` 유닛 테스트 타깃). 로컬에서는 `DerivedData`의 중복
+`FinderMenuExtension.appex` 등록을 자동 정리하는 `./script/test.sh`(또는 통합 게이트 `./script/check.sh`)를
+실행하세요. 커버리지는 회귀가 잦은 순수 로직(`HealthScoreService` 점수 곡선, 설정 기본값, 윈도우 배치·제스처,
+프로세스 메모리 귀속, 15개 AI 사용량 파서 및 `LightStatsTests/Fixtures/`)에 집중합니다.
 
 ```bash
-xcodebuild test \
-  -project "Light Stats.xcodeproj" \
-  -scheme "Light Stats" \
-  -destination 'platform=macOS'
+./script/check.sh
+./script/test.sh
 ```
 
 ### 기술 스택

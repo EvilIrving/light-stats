@@ -41,8 +41,8 @@ CPU ranking retains the system `/bin/ps` path. On the inspected installation `/b
 is root-owned and setuid (`-rwsr-xr-x`). Direct libproc accounting calls from an ordinary
 user were denied for roughly 280 system/other-user processes. Replacing that channel
 with an unprivileged sampler would silently remove system processes from the ranking.
-The CPU service was moved out of Models; it is not mixed with a differently measured
-native CPU percentage. Its existing `ps` CPU semantics are unchanged.
+The CPU service lives in `Services` rather than `Models` and is not mixed with a differently measured
+native CPU percentage.
 
 `sysctl(KERN_PROC_PID)` is a fallback for identity/parentage, not an alternative source
 of physical footprint. No privileged helper, permission request or account change was added.
@@ -63,19 +63,14 @@ the uncompressed size of the compressed contents. File-backed caches are exclude
 application memory. This total is not the sum of per-process footprints or a claim of
 byte-for-byte agreement with Activity Monitor's private implementation.
 
-The SDK explicitly says speculative pages are already included in `free_count`.
-The previously suggested `total - free - speculative` would subtract them twice and
-was not implemented. Apple's [Activity Monitor guide](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac)
+The SDK explicitly says speculative pages are already included in `free_count`, so subtracting
+both `free_count` and `speculative_count` would double-subtract speculative pages. Apple's [Activity Monitor guide](https://support.apple.com/guide/activity-monitor/view-memory-usage-actmntr1004/mac)
 describes app, wired, compressed memory and cached files separately; `top`'s physical
 occupancy display must not be treated as proof of Activity Monitor's exact formula.
 
-## Corrections to the earlier package analysis
+## `proc_info` flavor notes
 
-The local `sys/proc_info.h` defines `PROC_PIDTBSDINFO = 3` and `PROC_PIDTASKINFO = 4`.
-A call with flavor 3 and a 136-byte buffer is BSD process information, not evidence of
-reading resident memory. An absent `footprint` string in a binary does not prove that
-the field is unused. The earlier claims that Tencent's entire memory path and grouping
-were proven from these observations are withdrawn. None of the fixes depend on them.
+The local `sys/proc_info.h` defines `PROC_PIDTBSDINFO = 3` (136-byte BSD process info buffer, not resident memory) and `PROC_PIDTASKINFO = 4`. Physical footprint comes exclusively from `proc_pid_rusage(RUSAGE_INFO_V4)` (`ri_phys_footprint`).
 
 ## Validation
 
@@ -86,4 +81,3 @@ were proven from these observations are withdrawn. None of the fixes depend on t
   reparented crash handlers, helper suffixes, parent-chain permissions, cycles, depth
   bounds, and embedded app/extension paths.
 - `MemoryUsagePolicyTests`: ownership-based totals, purgeable exclusion and bounded math.
-- Full `./script/test.sh`: 604 tests passed. Strict SwiftLint and localization checks passed.

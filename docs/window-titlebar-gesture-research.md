@@ -1,23 +1,10 @@
-# 窗口标题栏手势：调研与优化方案
+# 窗口标题栏手势：AX 边界实测与设计约束
 
-> 状态：调研完成；阶段一、阶段二已实施（见"实施结果"）。
->
-> 结论先行：**标题栏手势不存在"通用精确解"**。标题栏在 Accessibility 层根本不存在（Electron 与原生 App 实测都是 nil），任何产品都只能做启发式判断。可行方向不是"更准地识别标题栏"，而是 ①用每个 App 自己暴露的红绿灯按钮现算标题栏高度、②拒绝在控件上起手、③给一个修饰键逃生通道。
+**标题栏手势不存在"通用精确解"。** 标题栏在 Accessibility 层根本不存在（Electron 与原生 App 实测均为 `nil`），任何跨进程工具都只能做启发式判断。现行实现（`TitlebarGestureService` + `WindowGestureTargeting` + `WindowSnapGeometry`）由四条硬规则组成：① 用每个窗口暴露的红绿灯按钮簇现算标题栏高度（无红绿灯时退回 `44pt`）；② 拒绝在交互控件或红绿灯簇内起手；③ 忽略惯性滚动阶段，且仅横向左右滑动支持免修饰键直接吸附；④ 按住 **Fn** 修饰键时切换为 `SnapGestureZone.pointer`（作用于指针下的窗口并放行纵向最大化/最小化手势），在手势 `ended` / `cancelled` 时无条件收起预览。
 
-## 一、问题背景
+## 一、实测数据（macOS 26.4，5K 显示器）
 
-`TitlebarGestureService` 目前的手势模型：监听连续滚轮/触控板事件 → 累计位移越过阈值 → 取事件所在点找到"标题栏窗口" → 显示预览 → 越过提交阈值后执行吸附。
-
-其中"找到标题栏窗口"分两条路：
-
-1. 沿 AX 父链找 `AXTitleBar` 角色，或比对窗口的 `AXTitleUIElement`；
-2. 找不到就退回几何判断：**窗口顶部 44pt 带内**就算标题栏。
-
-实测表明第 1 条是死代码，第 2 条的 44pt 是错的。
-
-## 二、实测数据（本机 macOS 26.4，单个 5K 显示器）
-
-### 2.1 标题栏在 Accessibility 层不存在
+### 1.1 标题栏在 Accessibility 层不存在
 
 | App | 类型 | `AXTitlebar` | `AXTitleUIElement` | 顶带命中测试返回 |
 |---|---|---|---|---|
@@ -27,18 +14,9 @@
 | Fork | 原生 | nil | nil | `AXGroup` |
 | 访达（最大化窗口） | 原生 | nil | nil | — |
 
-**结论**：`titlebarWindowFromAccessibilityTree` 这条路径在当前生态下永远命中不了，实际生效的只有几何回退。Electron 的自定义标题栏是渲染进程里的网页内容，AX 树里表现为 `AXGroup` / `AXScrollArea` / `AXTextArea`，无法据此区分"拖拽区"与"内容区"。
+沿 AX 父链查找 `AXTitleBar` 角色或比对 `AXTitleUIElement` 在真实生态下永远命中不了。Electron 自定义标题栏是渲染进程里的网页 CSS `app-region: drag`（配合 `titleBarStyle: 'hidden' | 'hiddenInset' | 'customButtonsOnHover'`、`trafficLightPosition` 或 `setWindowButtonVisibility(false)`），在 AX 树里表现为 `AXGroup` / `AXScrollArea` / `AXTextArea`。跨进程没有任何 API 能直接回答"这个坐标点是不是拖拽区"。
 
-Electron 官方文档印证了这一点：
-
-- 自定义标题栏 = 网页里加 CSS `app-region: drag`，拖拽区只存在于渲染进程内部；
-- `titleBarStyle: 'hidden' | 'hiddenInset' | 'customButtonsOnHover'`；
-- `trafficLightPosition` 可以把红绿灯放到任意坐标；
-- `setWindowButtonVisibility(false)` 可以让红绿灯整个消失。
-
-即：**跨进程没有任何 API 能回答"这个点是不是拖拽区"**。
-
-### 2.2 写死的 44pt 在两头都错
+### 1.2 固定 `44pt` 顶带在两头都失准
 
 用红绿灯按钮簇反推每个 App 的真实标题栏高度：
 
@@ -47,18 +25,16 @@ inset      = 红绿灯.minY − 窗口.minY
 标题栏高度 ≈ 红绿灯.maxY + inset − 窗口.minY
 ```
 
-| App | 红绿灯内缩 | 实测标题栏高度 | 与写死 44pt 的偏差 |
+| App | 红绿灯内缩 | 实测标题栏高度 | 相对固定 44pt 的偏差 |
 |---|---|---:|---|
-| cmux | 8pt | 32pt | 偏大 12pt，捅进内容区 |
-| VS Code | 9pt | 34pt | 偏大 10pt，捅进内容区 |
-| ChatGPT | 15pt | 46pt | 基本刚好 |
-| Fork | 18pt | 52pt | 偏小 8pt，够不到工具栏下半 |
+| cmux | 8pt | 32pt | 44pt 偏大 12pt，伸进内容区误触发 |
+| VS Code | 9pt | 34pt | 44pt 偏大 10pt，伸进内容区误触发 |
+| ChatGPT | 15pt | 46pt | 基本吻合 |
+| Fork | 18pt | 52pt | 44pt 偏小 8pt，够不到统一工具栏下半部 |
 
-反向的偏差同样有害：偏小会让手势在 Fork 这类统一工具栏窗口上"够不着"；偏大则会把内容区当成标题栏，在 VS Code、cmux 上误触发。
+### 1.3 红绿灯簇与顶带交互控件守卫
 
-### 2.3 但红绿灯是可用的锚点
-
-上面四个 App 全部把 `AXCloseButton` / `AXMinimizeButton` / `AXFullScreenButton` 作为窗口子元素暴露出来（原生与 Electron 都有），并且带坐标。命中测试红点得到的元素：
+上述应用全部将 `AXCloseButton` / `AXMinimizeButton` / `AXFullScreenButton` 作为窗口子元素暴露并携带坐标，命中测试红点返回：
 
 ```text
 cmux      → AXButton/AXCloseButton   （可直接识别）
@@ -67,126 +43,37 @@ ChatGPT   → AXButton                 （无 subrole，但仍是按钮）
 Fork      → AXGroup                  （只拿到按钮行容器）
 ```
 
-所以："这个点是控件吗"可以用命中测试判断，但需要配合"是否落在红绿灯簇矩形内"一起用，单靠命中测试有反例（Fork）。
+因此"起手点是否在控件上"必须将命中测试（`WindowGestureTargeting.isOnControl`：`AXButton` / `AXTabGroup` / `AXSlider` 等视为控件，而 `AXScrollArea` / `AXTextArea` / `AXGroup` 不算控件以免误杀 Electron）与"是否落在红绿灯簇矩形内"结合使用。由于滚轮 tap 是 `listenOnly`（不吞事件），这道守卫确保在 VS Code 标签条、Chrome 标签栏或 Slack 搜索框上滑动时，不会出现"切换标签 + 窗口被吸附走"的叠加误触发。
 
-### 2.4 顶带里可能有交互控件
+### 1.4 触控板纵向滚动与纵向挥手不可分
 
-VS Code 的标签条、Chrome 的标签栏、Slack 的搜索框都长在窗口顶部。我们的滚轮 tap 是 `listenOnly`，不吞事件，于是会出现**一次滑动既切标签、又把窗口贴走**的叠加误判。这是当前实现最需要堵的洞。
+触控板双指纵向滚动页面与纵向挥手在系统事件流里是同一串连续滚轮事件。真实使用日志统计显示，免修饰键时标题栏区域的纵向提交 100% 来自用户正常滚动页面时指针恰好停在标题栏带上（尤其是手指离开触控板后的惯性滑行尾巴继续累加位移）。
 
-## 三、市面上的做法
+因此纵向与惯性遵循两条硬约束：
 
-### 3.1 Swish（形态最接近）
+1. **惯性阶段（momentum phase）不计入手势位移**：手指离开触控板后的滑行尾巴一律忽略。
+2. **免修饰键仅响应横向（左/右半屏），纵向（最大化/最小化）必须按住 Fn**：标题栏本身不消费横向滚动，左右挥手无歧义；上下挥手仅在按住 **Fn** 时生效。
 
-- 区域模型：标题栏 / 程序坞 / 菜单栏 / 窗口边缘。
-- 两指左右滑 = 左右半屏，上滑 = 全屏，下滑 = 最小化，捏合 = 关闭。
-- "滑到方向后停住"出网格预览，选 1/4、1/3 位置。
-- 要求辅助功能权限，macOS 12+，闭源。
+## 二、行业参照与边缘所有权
 
-官方文案明确是"在标题栏上滑"的模型（"Snap windows with a quick swipe on their titlebar"），但**没有公开如何识别标题栏**，也没有找到它在 Electron App 上可靠性的直接证据。
+- **Swish**：在标题栏/Dock/菜单栏双指滑动触发分屏，闭源且未公开自定义标题栏识别方案。
+- **BetterTouchTool 社区 "Swish-Style" 预设**：正面承认标题栏识别边界，引入**按住 Fn 在屏幕任意位置操作指针下窗口**的修饰键通道；同时暴露过快速滑动时预览窗卡住不消失的通病（因此 `TitlebarGestureService.endPreviewSession()` 在 `ended` / `cancelled` 时无条件收起预览）。
+- **Rectangle / Magnet**：完全不碰标题栏滚轮，仅做快捷键与拖拽到屏幕边缘（用重复快捷键在 1/2 → 2/3 → 1/3 间循环）。
+- **macOS 15+ 原生边缘平铺协同**：系统 `com.apple.WindowManager` 的 `EnableTilingByEdgeDrag` 与 `EnableTopTilingByEdgeDrag` 不能与 Light Stats 边缘拖拽同时开启。`SnapConfiguration.edgeOwner` 将边缘拖拽收敛为「Light Stats / macOS 自带」二选一，由 `SystemWindowTilingSetting` 在所有权切换时同步系统开关，并在外部改动产生冲突时于设置页提示一键修复。
 
-### 3.2 BetterTouchTool 社区"Swish 复刻"预设（最有价值的一条）
+## 三、现行代码与诊断落点
 
-> Works on **window titlebars**, **dock icons**, or **anywhere on the screen if you hold the Fn key**.
-
-这是业界对"标题栏识别不可靠"的正面回答：**加一个修饰键逃生通道**。按住修饰键时手势作用在指针下的窗口，不再依赖标题栏位置。该预设另外做了"连续滑动 → 在 1/3、2/3、居中之间循环"。
-
-同一帖子里还有一条真实反馈值得注意：**滑动过快时预览窗会卡住不消失**（"the window preview pops up and gets stuck"）——这是带预览层实现的手势方案的通病。
-
-### 3.3 Rectangle / Rectangle Pro / Magnet / BetterSnapTool
-
-**完全不碰标题栏**：只做快捷键 + 把窗口拖到屏幕边缘/角落（snap areas）。Rectangle 官方标语是 "Memorize less: repeat shortcuts to cycle through window sizes" —— 用**循环**替代枚举，这是控制入口数量的另一种思路。
-
-### 3.4 系统自带
-
-macOS 15+ 自带：拖窗口到屏幕边缘平铺、绿灯菜单、`Fn+Ctrl+方向键`、以及"填充与排列"多窗口预设。本机相关开关：
-
-```text
-EnableTilingByEdgeDrag    = 0   （拖到屏幕边缘平铺：Light Stats 关掉）
-EnableTopTilingByEdgeDrag = 0   （拖到菜单栏填充：Light Stats 关掉）
-EnableTiledWindowMargins  = 0
-```
-
-也就是系统那条**最不容易误判**的路径（拖动窗口本身就是"移动窗口"的意图）由 Light Stats 接管，
-两个开关都由「边缘吸附」这一个选择写入（见 `SnapEdgeOwner`），不再单独暴露给用户。
-
-### 3.5 生态结论
-
-没有任何产品声称能可靠识别自定义标题栏。选择只有两种：**不碰标题栏**，或**加修饰键逃生通道**。
-
-## 四、优化方案
-
-### 阶段一（低风险，不改产品形态）
-
-1. **标题栏高度现算**：用窗口的红绿灯按钮簇反推，取代写死的 44pt；无红绿灯（隐藏、无边框、全屏）时退回固定值。
-2. **起手控件守卫**：手势开始时命中测试起点，落在按钮/输入框/标签条等交互元素上、或落在红绿灯簇内，就放弃这次手势（并记 reason）。
-3. **预览生命周期硬保证**：手势结束（`ended`/`cancelled`）必定收起预览，堵掉 BTT 社区反馈的那类"预览卡住"。
-
-### 阶段二（形态调整）
-
-4. **修饰键逃生通道**：按住修饰键时，手势作用在**指针下的窗口**，不看标题栏、不做控件守卫。Electron、无边框、红绿灯被隐藏的窗口因此都能用，且不与 App 内手势争抢。
-5. **边缘拖拽只能有一个实现者**（已落地，形态与原计划不同）：原本设想是"把系统的两个开关暴露出来"，
-   实测后否掉了 —— 两个开关 + 我们自己的吸附开关，等于要求用户同时理解两套实现。落地形态是一个二选一
-   （`SnapConfiguration.edgeOwner`：Light Stats / macOS 自带），选中侧自动接管，另一侧关掉。
-
-### 备选（本轮不做，记录备查）
-
-6. **循环代替枚举**：左/右连按循环 1/2 → 2/3 → 1/3，可以省掉为 1/3 单独准备菜单项或手势（Rectangle 模式）。
-7. **完全不判断标题栏**：把"指针下窗口 + 修饰键"直接作为唯一手势入口。
-
-### 明确不做
-
-- 继续调固定几何阈值（本轮就是把这个换掉）。
-- 为识别标题栏注入其他进程：实测不稳定。
-
-## 五、验收方式
-
-- 诊断日志的 `windowManagement` 类别已有 `reason` 与布局证据字段；手势路径补充 `zone`（`titlebar` / `pointer`）与拒绝原因，用真实使用数据判断误判率，而不是靠手动试。
-- 误判判据：在 VS Code 标签条 / Chrome 标签栏上滑动时，不应出现"标签切换 + 窗口吸附"叠加。
-- 回归点：cmux(32pt) 与 VS Code(34pt) 上不应再有"内容区被当成标题栏"的触发；Fork(52pt) 上工具栏区域应能正常触发。
-
-## 六、实施结果
-
-阶段一、阶段二均已落地：
-
-| 项 | 落点 |
+| 职责 | 代码位置 |
 |---|---|
-| 标题栏高度现算 | `WindowSnapGeometry.titlebarHeight(windowFrame:trafficLights:)`，红绿灯簇由 `WindowGestureTargeting.trafficLights(of:)` 提供；无红绿灯时退回 44pt |
-| 起手控件守卫 | `WindowGestureTargeting.isOnControl(...)`；`AXButton` / `AXTabGroup` / `AXSlider` 等视为控件，`AXScrollArea` / `AXTextArea` / `AXGroup` 故意不算（否则 Electron 全废） |
-| 预览必定收起 | `TitlebarGestureService.endPreviewSession()`，手势 `ended` / `cancelled` 后无条件执行 |
-| 修饰键逃生通道 | 按住 **Fn** → `SnapGestureZone.pointer`：只看指针下的窗口，跳过标题栏与控件判定 |
-| 暴露系统边缘拖拽 | `SystemWindowTilingSetting` 读写 `com.apple.WindowManager`；设置项在窗口管理分区，首次开启窗口管理时自动打开一次 |
+| 红绿灯簇提取与控件守卫 | `Light Stats/Services/WindowGestureTargeting.swift` |
+| 标题栏高度反推（无红绿灯回退 `44pt`） | `Light Stats/Services/WindowSnapGeometry.swift` (`titlebarHeight(windowFrame:trafficLights:)`) |
+| 滚轮监听、惯性过滤、Fn 修饰键与预览收尾 | `Light Stats/Services/TitlebarGestureService.swift` |
+| 边缘拖拽二选一与 `com.apple.WindowManager` 同步 | `Light Stats/Services/SystemWindowTilingSetting.swift`, `Light Stats/Models/SnapConfiguration.swift` |
+| 诊断埋点 | `windowManagement` 类别携带 `zone`（`titlebar` / `pointer`）及 `gestureRejected` 原因码（`notTitlebar` / `control` / `noWindow` / `noElement` / `noWindowFrame`） |
 
-诊断：`windowManagement` 事件新增 `zone` 字段；新增 `gestureRejected` 动作，`reason` 为 `notTitlebar` / `control` / `noWindow` / `noElement` / `noWindowFrame`。
+## 四、参考来源
 
-明确未采纳：继续调固定阈值；注入进程去识别标题栏。
-
-备选未实施（见第四章）：循环代替枚举；把"指针下窗口 + 修饰键"直接作为唯一入口。
-
-## 七、来源
-
-- Electron 自定义标题栏文档：<https://www.electronjs.org/docs/latest/tutorial/custom-title-bar>
-- Swish 官网：<https://highlyopinionated.co/swish/>
-- macOS WM Directory（Swish 条目，区域模型与网格吸附说明）：<https://macoswm.com/wm/swish>
-- BetterTouchTool 社区 "Swish-Style Window Management" 预设（修饰键逃生通道、连续滑动、预览卡住反馈）：<https://community.folivora.ai/t/swish-style-window-management-for-bettertouchtool/46437>
-- Rectangle 官网（快捷键 + snap areas + 循环）：<https://rectangleapp.com/>
-- 本机实测：AX 结构探测脚本输出（`AXTitlebar` / `AXTitleUIElement` / 红绿灯簇坐标 / 顶带命中测试），macOS 26.4；`defaults read com.apple.WindowManager`
-
-## 八、阶段三：纵向滑动不再是手势（2026-10-11）
-
-阶段一二解决了"标题栏在哪"和"起手是不是控件"，但没有解决一个更根本的问题：**触控板的双指纵向滚动与纵向挥手是同一串事件**，任何阈值都分不开。
-
-八天诊断日志（`windowManagement` 类别）里所有走到提交的手势：
-
-```text
-requested 按 zone：titlebar = 103，其余 17
-requested 按目标：maximize = 63，minimize = 40，其余 17
-```
-
-**103 次提交全部是纵向，横向（左右半屏）一次都没有。**那不是"滑动"的分布，是"滚动"的分布——用户滚动页面时指针恰好停在标题栏带上，累计位移越过 60 就触发。真机复现：在标题栏上合成一次双指滚动（手指阶段 + 惯性尾巴），窗口直接从 `900,700 700x500` 变成 `0,30 3008x1662`（最大化）。
-
-两条修改：
-
-1. **惯性阶段不再计入手势。** 手指离开后的滑行尾巴不属于输入；把它累计进去，等于滚动在手指抬起后还在继续加位移。
-2. **纵向需要 Fn。** 左右不需要修饰键（标题栏上没有任何东西消费横向滑动），上下只有在按住 Fn 时才映射到最大化/最小化。
-
-取舍：这删掉了 Swish 模型里"上滑全屏、下滑最小化"的免修饰键版本，因为它在观测数据里 100% 是误触发。想要纵向手势的用户按住 Fn 即可，Fn 本来就是"我是认真的"修饰键。
+- Electron Custom Title Bar 文档：<https://www.electronjs.org/docs/latest/tutorial/custom-title-bar>
+- Swish：<https://highlyopinionated.co/swish/> · <https://macoswm.com/wm/swish>
+- BetterTouchTool "Swish-Style Window Management"：<https://community.folivora.ai/t/swish-style-window-management-for-bettertouchtool/46437>
+- Rectangle：<https://rectangleapp.com/>

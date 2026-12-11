@@ -1,7 +1,6 @@
 # Wins 拆解档案 · 索引
 
-对 `/Applications/Wins.app` 3.5.1 与 `~/Downloads/Wins-latest.dmg` 的完整反向工程记录。
-目的：**实现阶段不出现意外**——每一个功能、每一个可调参数、每一个系统依赖、每一个已知坑，都在这里。
+对 `/Applications/Wins.app` 3.5.1 与 `~/Downloads/Wins-latest.dmg` 的完整反向工程记录。Wins 只 `dlsym` 了 1 个 SkyLight 符号（`SLSConnectionGetPID`，用于从 Dock 图标窗口反查进程并带公开降级），其余全部建立在 Accessibility + AppKit + Core Animation 之上；它不依赖系统「窗口」菜单项平铺（没有三分屏、没有自定义布局、且需等待动画），而是直接读写 AX frame、用 `CGEventTap` 监听窗口拖动、并用自研逐帧插值器驱动悬浮分屏岛与预览几何变形。每一个功能、可调参数、系统依赖与已知坑均归档于此。
 
 ## 档案构成
 
@@ -14,9 +13,7 @@
 | `05-keys-assets-strings.md` | UserDefaults 键、日志子系统、reason code、内置黑名单、资产、SF Symbol | 建数据模型 / 做设置项 |
 | `06-substitutions-and-traps.md` | 私有 API、系统依赖、OS 版本分支、已知冲突；**第八节是我们这边的问题清单与遗留项** | 动手前必须过一遍 |
 | `07-interaction-repair.md` | 用户实测后的交互修复、录屏对照、性能证据与验收边界 | 继续实现或判断完成度时 |
-| `assets/` | 从 Wins.app 抽出的交互参考素材（图标、布局 tile、演示中间帧、命名色、字符串） | 对着做 UI / 动效时 |
-
-主文档（差距诊断 + 路线图）在上一层：`docs/wins-window-management-teardown.md`。
+| `assets/` | 从 Wins.app 抽出的交互参考素材 (`assets/README.md`：图标、布局 tile、演示中间帧、命名色、字符串) | 对着做 UI / 动效时 |
 
 ## 当前实现状态（简明，最后核对 2026-09-15）
 

@@ -254,16 +254,15 @@ GitHub Actions は SwiftLint、ローカライズ検証、Release ビルド、�
 ### テスト
 
 XCTest スイートは `LightStatsTests/` にあり、Xcode プロジェクトに組み込まれています（共有
-`Light Stats` スキーム上の `LightStatsTests` ユニットテストターゲット）。CI と以下のコマンドの
-両方で実行されます。カバレッジはリグレッションしやすい純粋ロジックに集中しています：
-`HealthScoreService` のスコア曲線、設定の既定値、そして 3 つの AI 使用量 JSON
-パーサー（フィクスチャは `LightStatsTests/Fixtures/`）。
+`Light Stats` スキーム上の `LightStatsTests` ユニットテストターゲット）。ローカルでは
+`DerivedData` 内の重複 `FinderMenuExtension.appex` 登録を自動整理する `./script/test.sh`（または一括ゲート
+`./script/check.sh`）を使用してください。カバレッジはリグレッションしやすい純粋ロジック（`HealthScoreService`
+スコア曲線、設定の既定値、ウインドウ配置・ジェスチャー、プロセスメモリ帰属、15 種の AI 使用量パーサーと
+`LightStatsTests/Fixtures/`）に集中しています。
 
 ```bash
-xcodebuild test \
-  -project "Light Stats.xcodeproj" \
-  -scheme "Light Stats" \
-  -destination 'platform=macOS'
+./script/check.sh
+./script/test.sh
 ```
 
 ### 技術スタック

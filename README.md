@@ -257,16 +257,16 @@ GitHub Actions runs SwiftLint, localization validation, and XCTest as parallel q
 ### Tests
 
 The XCTest suite lives in `LightStatsTests/` and is wired into the Xcode project (the
-`LightStatsTests` unit-test target on the shared `Light Stats` scheme), so CI and the command
-below run it. Coverage focuses on the pure, regression-prone logic: the `HealthScoreService`
-scoring curves, the default-off settings contract, and the three AI-usage JSON parsers (via
+`LightStatsTests` unit-test target on the shared `Light Stats` scheme). Run tests locally
+via `./script/test.sh` (which automatically prunes duplicate `DerivedData` `FinderMenuExtension.appex`
+registrations from `pluginkit`), or run the full quality gate via `./script/check.sh`. Coverage
+focuses on pure, regression-prone logic: `HealthScoreService` scoring curves, default-off settings,
+window placement & gesture policies, process memory attribution, and all 15 AI-usage parsers (via
 fixtures under `LightStatsTests/Fixtures/`).
 
 ```bash
-xcodebuild test \
-  -project "Light Stats.xcodeproj" \
-  -scheme "Light Stats" \
-  -destination 'platform=macOS'
+./script/check.sh
+./script/test.sh
 ```
 
 ### Tech Stack

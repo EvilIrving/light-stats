@@ -257,13 +257,11 @@ GitHub Actions 会并行运行 SwiftLint、本地化校验与 XCTest 质量检�
 
 ### 测试
 
-XCTest 测试套件位于 `LightStatsTests/`，已接入 Xcode 工程（共享 `Light Stats` scheme 下的 `LightStatsTests` 单元测试 target），CI 与以下命令均可运行。测试覆盖易回归的纯逻辑：`HealthScoreService` 评分曲线、默认关闭的设置约定，以及三家 AI 用量 JSON 解析器（测试数据位于 `LightStatsTests/Fixtures/`）。
+XCTest 测试套件位于 `LightStatsTests/`，已接入 Xcode 工程（共享 `Light Stats` scheme 下的 `LightStatsTests` 单元测试 target）。本地请始终通过 `./script/test.sh` 运行（结束后自动注销 `DerivedData` 中重复注册的 `FinderMenuExtension.appex`），或使用 `./script/check.sh` 一次执行完整门禁。测试覆盖核心纯逻辑：`HealthScoreService` 评分曲线、默认关闭的设置约定、窗口摆放与手势策略、进程内存归属，以及全部 15 家 AI 用量解析器（测试数据位于 `LightStatsTests/Fixtures/`）。
 
 ```bash
-xcodebuild test \
-  -project "Light Stats.xcodeproj" \
-  -scheme "Light Stats" \
-  -destination 'platform=macOS'
+./script/check.sh
+./script/test.sh
 ```
 
 ### 技术栈

@@ -37,7 +37,7 @@ The app runs as a menu bar agent (`LSUIElement = YES`). After building, force-qu
 
 Run through these before declaring a change done:
 
-1. No `print()` / `NSLog()` — use `import OSLog` + `let log = Logger(...)`
+1. No `print()` / `NSLog()` / bare `Logger(` or `os_log(` — route logging through `AppLogger` or `DiagnosticLogService`
 2. Line ≤ 140 chars (comments and URLs exempt)
 3. Function ≤ 90 lines — extract helpers if approaching
 4. File ≤ 800 lines — extract new types/files if approaching
@@ -69,9 +69,11 @@ When adding a user-facing string:
 ### Tests
 
 ```bash
-xcodebuild test -project "Light Stats.xcodeproj" \
-  -scheme "Light Stats" -destination 'platform=macOS'
+./script/check.sh                # Full gate: SwiftLint (--strict) + 4-language localization + ./script/test.sh
+./script/test.sh                 # Run XCTests and prune duplicate DerivedData FinderSync registrations
 ```
+
+Never run bare `xcodebuild test` locally (it registers `DerivedData`'s `FinderMenuExtension.appex` with `pkd`).
 
 ## Architecture
 

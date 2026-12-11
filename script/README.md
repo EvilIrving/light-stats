@@ -7,9 +7,13 @@
 |------|------|
 | `build.sh` | 发布 DMG 构建（版本号来自 git tag；CI 在 `build.yml` / `release.yml` 中调用） |
 | `local-run.sh` | 本地测试用：构建与线上同构的签名 Release（同 Developer ID / entitlements / bundle id）→ 覆盖 `/Applications/Light Stats.app` → open。不打 DMG、不公证、不发版 |
+| `test.sh` | 跑 XCTest 单元测试，结束后自动注销 DerivedData 中重复注册的 `FinderMenuExtension.appex` |
+| `check.sh` | 本地质量门禁汇总：依次执行 `swiftlint lint --strict`、`validate_localization.sh` 与 `test.sh`（支持 `--lint-only`） |
+| `verify-footprint.py` | 对 `/Applications/Light Stats.app` 实测后台静默、打开浮层、关窗回收三态的 `footprint`、`heap` 活跃对象与 `top` CPU，校验 `KeyablePanel` 驻留与释放 |
+| `compare-perf.py` | 对比两份 `PerformanceLogService` JSONL 录制日志的 CPU、物理内存与唤醒率分位数差异 |
 | `skillmesh.sh` | 把 `.agents/skills` 的 Skill 以软链同步到 Claude / Codex / Cursor / Pi / Grok |
 | `validate_localization.sh` | 校验 en / zh-Hans / ja / ko 四份 `Localizable.strings` key 一致（CI 在 `quality.yml` 中调用） |
-| `gen-changelog.sh` | 从 git 提交记录生成 CHANGELOG.md（CI 在 `release.yml` 中调用） |
+| `gen-changelog.sh` | 优先读取 `docs/releases/<tag>.md`，缺省从 git 提交生成 GitHub Release 说明（CI 在 `release.yml` 中输出为临时构建产物，不回写仓库） |
 | `upload-r2.sh` | 把公证 DMG 传到 Cloudflare R2；维护 `latest-stable.json` / `latest-beta.json` 渠道标记（含发布说明，应用内自动更新读取）与 `.sha256` 校验文件 |
 | `download-redirect/` | Cloudflare Worker：`/stable` 与 `/beta` 302 到带版本号的 DMG |
 | `add_test_target.rb` | pbxproj 重建后重新接线 XCTest target（`ruby script/add_test_target.rb`） |
@@ -22,7 +26,7 @@
 ## 压测脚本
 
 用于验证健康分（`HealthScoreService`）在系统真正受压时能否如期掉分。
-评分逻辑见 `CLAUDE.md` 的 **Health Score** 一节（含瓶颈封顶机制）。
+评分逻辑见 `AGENTS.md`（`CLAUDE.md` 软链同源）的 **Health Score** 一节（含瓶颈封顶机制）。
 
 | 脚本 | 作用 | 影响的健康分维度 |
 |------|------|------------------|
