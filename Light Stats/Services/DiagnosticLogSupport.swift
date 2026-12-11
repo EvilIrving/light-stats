@@ -67,6 +67,16 @@ nonisolated final class DiagnosticJournalPolicy: @unchecked Sendable {
         lock.unlock()
     }
 
+    func wouldAllowSample(category: String, action: String, at date: Date) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = "\(category).\(action)"
+        if let last = lastSampleAt[key], date.timeIntervalSince(last) < sampleInterval {
+            return false
+        }
+        return true
+    }
+
     func allowsSample(category: String, action: String, at date: Date) -> Bool {
         lock.lock()
         defer { lock.unlock() }

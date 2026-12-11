@@ -110,6 +110,7 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         var lastPoint: CGPoint?
         var lastFrame: CGRect?
         var lastPublishedPoint: CGPoint?
+        var pendingDropPoint: CGPoint?
     }
 
     private let logger = AppLogger(category: "WindowDrag")
@@ -339,21 +340,17 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         generation &+= 1
         dragState = DragState(
             downPoint: point,
-            downTime: now,
-            resolveInFlight: true,
-            resolveAttempts: 1,
-            lastResolveAt: now
+            downTime: now
         )
         shakeDetector.reset()
         stateLock.unlock()
-        resolveWindow(at: point)
     }
 
     private func continueDrag(at point: CGPoint) {
         let now = ProcessInfo.processInfo.systemUptime
 
         stateLock.lock()
-        guard let downPoint = dragState.downPoint else {
+        guard let downPoint = dragState.downPoint, dragState.pendingDropPoint == nil else {
             stateLock.unlock()
             return
         }
@@ -361,11 +358,19 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
             stateLock.unlock()
             return
         }
-        let shouldResolve = dragState.window == nil
-            && !dragState.resolveInFlight
-            && dragState.resolveAttempts < self.maximumResolveAttempts
-            && now - dragState.lastResolveAt >= self.resolveRetryInterval
-        if shouldResolve {
+        let targetResolvePoint = WindowDragResolvePolicy.resolvePoint(
+            downPoint: downPoint,
+            currentPoint: point,
+            hasResolvedWindow: dragState.window != nil,
+            resolveInFlight: dragState.resolveInFlight,
+            resolveAttempts: dragState.resolveAttempts,
+            lastResolveAt: dragState.lastResolveAt,
+            now: now,
+            activationDistance: activationDistance,
+            maximumAttempts: maximumResolveAttempts,
+            retryInterval: resolveRetryInterval
+        )
+        if targetResolvePoint != nil {
             dragState.resolveAttempts += 1
             dragState.lastResolveAt = now
             dragState.resolveInFlight = true
@@ -386,8 +391,8 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         let isMoving = dragState.isMoving
         stateLock.unlock()
 
-        if shouldResolve {
-            resolveWindow(at: point)
+        if let targetResolvePoint {
+            resolveWindow(at: targetResolvePoint)
         }
         // Pointer work first: it is pure arithmetic, and it is what actually decides the zone.
         if shouldSamplePointer {
@@ -416,7 +421,28 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
     }
 
     private func endDrag(at point: CGPoint) {
+        let configuration = configurationBox.current()
         stateLock.lock()
+        if let downPoint = dragState.downPoint,
+           dragState.window == nil,
+           dragState.resolveInFlight,
+           hypot(point.x - downPoint.x, point.y - downPoint.y) >= activationDistance {
+            let zone = ScreenGeometryProvider.screen(containing: point).map {
+                SnapZonePolicy.result(
+                    pointer: point,
+                    screen: $0,
+                    configuration: configuration.effectiveZones,
+                    previous: dragState.lastZone
+                )
+            } ?? .none
+            if zone.target != nil || zone.isIslandActive {
+                dragState.pendingDropPoint = point
+                dragState.lastZone = zone
+                stateLock.unlock()
+                shakeDetector.reset()
+                return
+            }
+        }
         let state = dragState
         generation &+= 1
         let token = generation
@@ -425,10 +451,6 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         shakeDetector.reset()
 
         guard let downPoint = state.downPoint else { return }
-        // One verdict per drag, not one per resolve attempt. A drag that moved far enough to resolve
-        // and ended with no window is the only thing worth a record, and it carries how many reads
-        // it took so a window whose label settles slowly is distinguishable from one that never
-        // became eligible at all.
         if let reason = state.lastRejection, state.resolveAttempts > 0 {
             DiagnosticLogService.record(category: "windowManagement", action: "dragRejected", fields: [
                 "reasonCode": reason,
@@ -439,19 +461,43 @@ nonisolated final class WindowDragMonitorService: WindowDragMonitoring, @uncheck
         let canFastDrop = state.window != nil && !state.isResizing && movedDistance >= activationDistance
         guard state.isMoving || canFastDrop else { return }
 
-        let configuration = configurationBox.current()
         let zone = ScreenGeometryProvider.screen(containing: point).map {
-            SnapZonePolicy.result(pointer: point, screen: $0, configuration: configuration.effectiveZones, previous: state.lastZone)
+            SnapZonePolicy.result(
+                pointer: point,
+                screen: $0,
+                configuration: configuration.effectiveZones,
+                previous: state.lastZone
+            )
         } ?? .none
         guard state.isMoving || zone.target != nil || zone.isIslandActive else { return }
-        let drop = WindowDragState(
-            isMoving: !state.isResizing,
+        deliverDrop(
+            point: point,
             zone: zone,
-            pointer: point,
+            window: state.window,
             windowFrame: state.lastFrame,
             initialFrame: state.initialFrame,
             isResizing: state.isResizing,
-            draggedWindow: state.window
+            token: token
+        )
+    }
+
+    private func deliverDrop(
+        point: CGPoint,
+        zone: SnapZoneResult,
+        window: DraggedWindow?,
+        windowFrame: CGRect?,
+        initialFrame: CGRect?,
+        isResizing: Bool,
+        token: UInt64
+    ) {
+        let drop = WindowDragState(
+            isMoving: !isResizing,
+            zone: zone,
+            pointer: point,
+            windowFrame: windowFrame,
+            initialFrame: initialFrame,
+            isResizing: isResizing,
+            draggedWindow: window
         )
         Task { @MainActor [weak self] in
             guard let self, self.isCurrent(token) else { return }
@@ -549,12 +595,33 @@ nonisolated extension WindowDragMonitorService {
                 self.stateLock.unlock()
                 return
             }
-            self.dragState.window = DraggedWindow(element: window, processID: processID)
-            self.dragState.initialFrame = candidate.frame
+            let resolved = DraggedWindow(element: window, processID: processID)
+            let pendingDropPoint = self.dragState.pendingDropPoint
+            let pendingZone = self.dragState.lastZone
+            var commitToken: UInt64?
+            if pendingDropPoint != nil {
+                self.generation &+= 1
+                commitToken = self.generation
+                self.dragState = DragState()
+            } else {
+                self.dragState.window = resolved
+                self.dragState.initialFrame = candidate.frame
+            }
             self.stateLock.unlock()
             DiagnosticLogService.record(category: "windowManagement", action: "dragResolved", fields: [
                 "durationMS": String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - requestedAt) * 1000)
             ])
+            if let pendingDropPoint, let commitToken {
+                self.deliverDrop(
+                    point: pendingDropPoint,
+                    zone: pendingZone,
+                    window: resolved,
+                    windowFrame: candidate.frame,
+                    initialFrame: candidate.frame,
+                    isResizing: false,
+                    token: commitToken
+                )
+            }
         }
     }
 
@@ -711,41 +778,5 @@ nonisolated extension WindowDragMonitorService {
             guard let self, self.isCurrent(token) else { return }
             self.onUpdate?(state)
         }
-    }
-
-    private static func windowFromServer(at point: CGPoint) -> AXUIElement? {
-        guard let entry = WindowServerInventory.onScreenWindows().first(where: {
-            $0.layer == 0 && $0.bounds.contains(point) && $0.bounds.width > 80 && $0.bounds.height > 60
-        }) else { return nil }
-        let application = AXUIElementCreateApplication(entry.processID)
-        AXUIElementSetMessagingTimeout(application, 0.08)
-        var windows = AXElementReader.elements(kAXWindowsAttribute, from: application)
-        if windows.isEmpty {
-            WindowFrameResolver.enableEnhancedUserInterface(for: entry.processID)
-            windows = AXElementReader.elements(kAXWindowsAttribute, from: application)
-        }
-        return windows.first { window in
-            AXUIElementSetMessagingTimeout(window, 0.06)
-            if WindowFrameResolver.windowNumber(of: window) == entry.windowID { return true }
-            guard let frame = WindowFrameResolver.frameFromAttributes(of: window) else { return false }
-            return WindowSnapGeometry.framesApproximatelyEqual(frame, entry.bounds, tolerance: 3)
-        }
-    }
-
-    private static func windowElement(from element: AXUIElement) -> AXUIElement? {
-        AXUIElementSetMessagingTimeout(element, 0.06)
-        if let window: AXUIElement = AXElementReader.attribute(kAXWindowAttribute, from: element) {
-            AXUIElementSetMessagingTimeout(window, 0.06)
-            return window
-        }
-        var current: AXUIElement? = element
-        for _ in 0..<8 {
-            guard let candidate = current else { return nil }
-            AXUIElementSetMessagingTimeout(candidate, 0.06)
-            let role: String? = AXElementReader.attribute(kAXRoleAttribute, from: candidate)
-            if role == kAXWindowRole as String { return candidate }
-            current = AXElementReader.attribute(kAXParentAttribute, from: candidate)
-        }
-        return nil
     }
 }

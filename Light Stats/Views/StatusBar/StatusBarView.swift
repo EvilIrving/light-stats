@@ -71,6 +71,9 @@ final class StatusBarView: NSView {
 
     private let fanLayer = FanAnimationLayer()
     private var fanRPM: Int?
+    private var lastSyncedFanRPM: Int?
+    private var lastSyncedFanFrame: NSRect?
+    private var hasSyncedFanLayer = false
     private var separatorWidth: CGFloat = Layout.defaultSeparatorWidth
     private var drawsSeparator = false
 
@@ -145,7 +148,10 @@ final class StatusBarView: NSView {
             lastRenderedSignature = signature
             renderAndApply()
         }
-        syncFanLayer()
+        let nextFanFrame = fanFrame
+        if !hasSyncedFanLayer || fanRPM != lastSyncedFanRPM || nextFanFrame != lastSyncedFanFrame {
+            syncFanLayer()
+        }
     }
 
     private func applyChrome(_ settings: any SettingsManaging) {
@@ -183,7 +189,7 @@ final class StatusBarView: NSView {
         }
         if settings.showCPU {
             items.append(DisplayItem(
-                value: String(format: "%.0f%%", metrics.cpu),
+                value: "\(Int(metrics.cpu.rounded()))%",
                 label: "CPU",
                 width: Layout.percentItemWidth,
                 isLogo: false
@@ -191,7 +197,7 @@ final class StatusBarView: NSView {
         }
         if settings.showGPU {
             items.append(DisplayItem(
-                value: metrics.gpu.map { String(format: "%.0f%%", $0) } ?? "—",
+                value: metrics.gpu.map { "\(Int($0.rounded()))%" } ?? "—",
                 label: "GPU",
                 width: Layout.percentItemWidth,
                 isLogo: false
@@ -199,7 +205,7 @@ final class StatusBarView: NSView {
         }
         if settings.showMemory {
             items.append(DisplayItem(
-                value: String(format: "%.0f%%", metrics.memory),
+                value: "\(Int(metrics.memory.rounded()))%",
                 label: "MEM",
                 width: Layout.percentItemWidth,
                 isLogo: false
@@ -268,61 +274,6 @@ final class StatusBarView: NSView {
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         syncFanLayerTint()
-    }
-
-    static func calculateWidth(
-        settings: any SettingsManaging,
-        hasFanHardware: Bool,
-        hasBatteryHardware: Bool
-    ) -> CGFloat {
-        var width: CGFloat = 0
-        var itemCount = 0
-
-        if settings.showLogo {
-            width += Layout.logoWidth
-            itemCount += 1
-        }
-        if settings.showNetwork {
-            width += Layout.networkItemWidth
-            itemCount += 1
-        }
-        if settings.showHealth {
-            width += Layout.healthItemWidth
-            itemCount += 1
-        }
-        if settings.showCPU {
-            width += Layout.percentItemWidth
-            itemCount += 1
-        }
-        if settings.showGPU {
-            width += Layout.percentItemWidth
-            itemCount += 1
-        }
-        if settings.showMemory {
-            width += Layout.percentItemWidth
-            itemCount += 1
-        }
-        if settings.showDisk {
-            width += Layout.diskItemWidth
-            itemCount += 1
-        }
-        if settings.showFan && hasFanHardware {
-            width += Layout.fanItemWidth
-            itemCount += 1
-        }
-        if settings.showBattery && hasBatteryHardware {
-            width += Layout.batteryItemWidth
-            itemCount += 1
-        }
-
-        let gap = settings.showStatusBarSeparator
-            ? CGFloat(settings.statusBarSeparatorWidth)
-            : Layout.defaultSeparatorWidth
-        if itemCount > 1 {
-            width += CGFloat(itemCount - 1) * gap
-        }
-
-        return max(width, 20)
     }
 
     // MARK: - Drawing
@@ -548,11 +499,15 @@ final class StatusBarView: NSView {
     }
 
     private func syncFanLayer() {
+        let currentFanFrame = fanFrame
+        hasSyncedFanLayer = true
+        lastSyncedFanRPM = fanRPM
+        lastSyncedFanFrame = currentFanFrame
         syncFanLayerFrame()
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
         fanLayer.update(
             rpm: fanRPM,
-            visible: fanFrame != nil,
+            visible: currentFanFrame != nil,
             contentsScale: scale,
             tintColor: resolvedFanTintColor()
         )
@@ -599,11 +554,66 @@ final class StatusBarView: NSView {
         }
         return color
     }
+}
 
-    /// Splits a value like "2501 RPM" / "38%" / "⚡100%" into (number, unit).
-    /// Leading digits, separators and the charging bolt stay with the number; the rest is the unit.
-    /// A purely non-numeric value (e.g. "—") is returned whole as the number so it stays full-weight.
-    private static func splitValue(_ value: String) -> (number: String, unit: String) {
+extension StatusBarView {
+
+    static func calculateWidth(
+        settings: any SettingsManaging,
+        hasFanHardware: Bool,
+        hasBatteryHardware: Bool
+    ) -> CGFloat {
+        var width: CGFloat = 0
+        var itemCount = 0
+
+        if settings.showLogo {
+            width += Layout.logoWidth
+            itemCount += 1
+        }
+        if settings.showNetwork {
+            width += Layout.networkItemWidth
+            itemCount += 1
+        }
+        if settings.showHealth {
+            width += Layout.healthItemWidth
+            itemCount += 1
+        }
+        if settings.showCPU {
+            width += Layout.percentItemWidth
+            itemCount += 1
+        }
+        if settings.showGPU {
+            width += Layout.percentItemWidth
+            itemCount += 1
+        }
+        if settings.showMemory {
+            width += Layout.percentItemWidth
+            itemCount += 1
+        }
+        if settings.showDisk {
+            width += Layout.diskItemWidth
+            itemCount += 1
+        }
+        if settings.showFan && hasFanHardware {
+            width += Layout.fanItemWidth
+            itemCount += 1
+        }
+        if settings.showBattery && hasBatteryHardware {
+            width += Layout.batteryItemWidth
+            itemCount += 1
+        }
+
+        let gap = settings.showStatusBarSeparator
+            ? CGFloat(settings.statusBarSeparatorWidth)
+            : Layout.defaultSeparatorWidth
+        if itemCount > 1 {
+            width += CGFloat(itemCount - 1) * gap
+        }
+
+        return max(width, 20)
+    }
+
+    fileprivate static func splitValue(_ value: String) -> (number: String, unit: String) {
         let numberChars: Set<Character> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", ".", ",", "⚡"]
         guard let splitIdx = value.firstIndex(where: { !numberChars.contains($0) }),
               splitIdx != value.startIndex else {

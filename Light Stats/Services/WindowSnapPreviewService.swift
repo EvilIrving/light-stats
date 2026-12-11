@@ -96,7 +96,12 @@ final class WindowSnapPreviewService {
             window?.alphaValue = CGFloat(sample.alpha)
         } onFinish: { [weak self, weak window] in
             window?.orderOut(nil)
-            self?.displayedFrame = .zero
+            guard let self, !self.isShown else { return }
+            self.displayedFrame = .zero
+            if self.overlayWindow === window {
+                self.overlayWindow?.contentView = nil
+                self.overlayWindow = nil
+            }
         }
     }
 

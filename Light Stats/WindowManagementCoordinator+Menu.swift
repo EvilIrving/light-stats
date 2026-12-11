@@ -21,6 +21,9 @@ private final class SnapTargetBox: NSObject {
 /// 所以菜单项必须先解析出目标 App（`targetApplicationPID()`）再交给 `WindowSnappingService`。
 extension WindowManagementCoordinator {
 
+    private static var windowControlsMenuIdentifier: String { "LightStatsWindowControlsMenu" }
+    private static var windowListMenuIdentifier: String { "LightStatsWindowListMenu" }
+
     func ensureWindowControlsStatusItem() {
         guard windowControlsStatusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -29,22 +32,31 @@ extension WindowManagementCoordinator {
             button.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: description)
             button.image?.isTemplate = true
         }
-        item.menu = makeWindowControlsMenu()
+        item.menu = makeEmptyWindowControlsMenu()
         windowControlsStatusItem = item
     }
 
     func removeWindowControlsStatusItem() {
         guard let item = windowControlsStatusItem else { return }
+        item.menu?.removeAllItems()
         NSStatusBar.system.removeStatusItem(item)
         windowControlsStatusItem = nil
+        WindowSnapIconProvider.purge()
     }
 
     func rebuildWindowControlsMenu() {
-        windowControlsStatusItem?.menu = makeWindowControlsMenu()
+        guard let menu = windowControlsStatusItem?.menu, !menu.items.isEmpty else { return }
+        menu.removeAllItems()
+        populateWindowControlsMenu(menu)
     }
 
-    private func makeWindowControlsMenu() -> NSMenu {
-        let menu = NSMenu()
+    private func makeEmptyWindowControlsMenu() -> NSMenu {
+        let menu = NSMenu(title: Self.windowControlsMenuIdentifier)
+        menu.delegate = self
+        return menu
+    }
+
+    private func populateWindowControlsMenu(_ menu: NSMenu) {
 
         menu.addItem(windowListMenuItem())
         menu.addItem(.separator())
@@ -91,11 +103,7 @@ extension WindowManagementCoordinator {
         )
         settingsItem.target = self
         menu.addItem(settingsItem)
-
-        return menu
     }
-
-    private static var windowListMenuIdentifier: String { "LightStatsWindowListMenu" }
 
     private func windowListMenuItem() -> NSMenuItem {
         let item = NSMenuItem(title: "window.menu.windows".localized, action: nil, keyEquivalent: "")
@@ -107,6 +115,11 @@ extension WindowManagementCoordinator {
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if menu.title == Self.windowControlsMenuIdentifier {
+            menu.removeAllItems()
+            populateWindowControlsMenu(menu)
+            return
+        }
         guard menu.title == Self.windowListMenuIdentifier else { return }
         menu.removeAllItems()
 
@@ -152,6 +165,13 @@ extension WindowManagementCoordinator {
             ))
             item.submenu = actions
             menu.addItem(item)
+        }
+    }
+
+    func menuDidClose(_ menu: NSMenu) {
+        guard menu.title == Self.windowControlsMenuIdentifier else { return }
+        Task { @MainActor [weak menu] in
+            menu?.removeAllItems()
         }
     }
 

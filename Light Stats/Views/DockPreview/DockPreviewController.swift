@@ -17,7 +17,7 @@ import SwiftUI
 final class DockPreviewController {
 
     private let logger = AppLogger(category: "DockPreview")
-    private let window: PreviewOverlayWindow
+    private var window: PreviewOverlayWindow?
     private var hostingView: NSHostingView<AnyView>?
 
     private var configuration: SnapConfiguration = .default
@@ -30,10 +30,6 @@ final class DockPreviewController {
     var onFrameChanged: ((CGRect?) -> Void)?
     /// Called when the user clicks a card.
     var onSelect: ((WindowPreviewItem) -> Void)?
-
-    init() {
-        window = PreviewOverlayWindow(contentRect: .zero, acceptsMouse: true)
-    }
 
     var isPanelVisible: Bool { isShowing }
 
@@ -80,12 +76,13 @@ final class DockPreviewController {
         generation += 1
         self.group = group
 
-        rebuildContent(metrics: metrics, orientation: orientation, animated: isAnotherApplication)
+        let activeWindow = ensureWindow()
+        rebuildContent(in: activeWindow, metrics: metrics, orientation: orientation, animated: isAnotherApplication)
 
         if isShowing {
-            move(to: frame, animated: window.frame != frame)
+            move(activeWindow, to: frame, animated: activeWindow.frame != frame)
         } else {
-            appear(at: frame, anchor: anchor)
+            appear(activeWindow, at: frame, anchor: anchor)
             isShowing = true
         }
         onFrameChanged?(frame)
@@ -100,30 +97,30 @@ final class DockPreviewController {
     /// The first appearance: the panel grows out of its Dock icon, in the same 0.18 s the hover
     /// delay already waited for. A plain fade over the icon's own label is what made the preview
     /// look like it was pasted on top of the Dock instead of coming out of it.
-    private func appear(at frame: CGRect, anchor: CGRect) {
-        window.setFrame(DockGeometry.appearanceStartFrame(final: frame, anchor: anchor), display: false)
-        window.alphaValue = 0
-        window.orderFrontRegardless()
+    private func appear(_ activeWindow: PreviewOverlayWindow, at frame: CGRect, anchor: CGRect) {
+        activeWindow.setFrame(DockGeometry.appearanceStartFrame(final: frame, anchor: anchor), display: false)
+        activeWindow.alphaValue = 0
+        activeWindow.orderFrontRegardless()
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.18
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 0.84, 0.32, 1)
-            window.animator().alphaValue = 1
-            window.animator().setFrame(frame, display: true)
+            activeWindow.animator().alphaValue = 1
+            activeWindow.animator().setFrame(frame, display: true)
         }
     }
 
     /// Slides and resizes the panel that is already on screen. Adjacent icons move it a little; a
     /// different window count resizes it, and both are the same animation.
-    private func move(to frame: CGRect, animated: Bool) {
+    private func move(_ activeWindow: PreviewOverlayWindow, to frame: CGRect, animated: Bool) {
         guard animated else {
-            window.setFrame(frame, display: true)
+            activeWindow.setFrame(frame, display: true)
             return
         }
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.22
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.36, 1)
-            window.animator().setFrame(frame, display: true)
+            activeWindow.animator().setFrame(frame, display: true)
         }
     }
 
@@ -134,17 +131,16 @@ final class DockPreviewController {
         group = nil
         onFrameChanged?(nil)
 
+        guard let activeWindow = window else { return }
         let token = generation
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.1
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            window.animator().alphaValue = 0
-        } completionHandler: { [weak self, weak window] in
+            activeWindow.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == token else { return }
-                window?.orderOut(nil)
-                self.window.contentView = nil
-                self.hostingView = nil
+                self.releaseWindow()
             }
         }
     }
@@ -154,15 +150,28 @@ final class DockPreviewController {
         isShowing = false
         group = nil
         onFrameChanged?(nil)
-        window.alphaValue = 0
-        window.orderOut(nil)
-        window.contentView = nil
-        hostingView = nil
+        releaseWindow()
     }
 
     // MARK: - Private
 
+    private func ensureWindow() -> PreviewOverlayWindow {
+        if let window { return window }
+        let created = PreviewOverlayWindow(contentRect: .zero, acceptsMouse: true)
+        window = created
+        return created
+    }
+
+    private func releaseWindow() {
+        hostingView = nil
+        window?.contentView = nil
+        window?.alphaValue = 0
+        window?.orderOut(nil)
+        window = nil
+    }
+
     private func rebuildContent(
+        in activeWindow: PreviewOverlayWindow,
         metrics: DockPreviewLayout.Metrics,
         orientation: DockOrientation,
         animated: Bool
@@ -193,10 +202,10 @@ final class DockPreviewController {
         let hosting = NSHostingView(rootView: AnyView(content))
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
-        hosting.frame = window.contentLayoutRect
+        hosting.frame = activeWindow.contentLayoutRect
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        window.contentView = hosting
+        activeWindow.contentView = hosting
         hostingView = hosting
     }
 }

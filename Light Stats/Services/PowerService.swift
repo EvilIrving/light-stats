@@ -41,11 +41,11 @@ actor PowerService {
     }
 
     /// 采集当前电池信息。无电池 → `.noBattery`。
-    func current() async -> BatteryInfo {
+    func current(includeSystemHealth: Bool = true) async -> BatteryInfo {
         guard let live = readPowerSources() else {
             return .noBattery
         }
-        let smart = await smartData()
+        let smart = await smartData(includeSystemHealth: includeSystemHealth)
         return BatteryInfo(
             state: live.state,
             percent: live.percent,
@@ -119,13 +119,21 @@ actor PowerService {
 
     // MARK: - AppleSmartBattery（循环/健康/功耗/温度，缓存 30s）
 
-    private func smartData() async -> SmartData {
-        if let cachedSmart, let at = cachedSmartAt,
+    private func smartData(includeSystemHealth: Bool) async -> SmartData {
+        if var cachedSmart, let at = cachedSmartAt,
            Date().timeIntervalSince(at) < AppConfig.batteryHealthCacheTTL {
+            if includeSystemHealth, cachedSystemHealthAt == nil || cachedSmart.systemHealthPercent == nil {
+                cachedSmart.systemHealthPercent = await systemReportedHealthPercent()
+                self.cachedSmart = cachedSmart
+            }
             return cachedSmart
         }
         var data = readSmartBattery() ?? SmartData()
-        data.systemHealthPercent = await systemReportedHealthPercent()
+        if includeSystemHealth {
+            data.systemHealthPercent = await systemReportedHealthPercent()
+        } else {
+            data.systemHealthPercent = cachedSystemHealth
+        }
         cachedSmart = data
         cachedSmartAt = Date()
         return data

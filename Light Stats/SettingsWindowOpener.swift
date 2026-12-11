@@ -5,12 +5,6 @@ enum SettingsWindowOpener {
 
     static let selectedCategoryDefaultsKey = "settings.selectedCategory"
 
-    private static var swiftUIOpenAction: (() -> Void)?
-
-    static func register(_ action: @escaping () -> Void) {
-        swiftUIOpenAction = action
-    }
-
     static func open(category: SettingsCategory? = nil) {
         if let category {
             UserDefaults.standard.set(category.rawValue, forKey: selectedCategoryDefaultsKey)
@@ -18,19 +12,7 @@ enum SettingsWindowOpener {
         (NSApp.delegate as? AppDelegate)?.closePanel()
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-            NSApp.activate(ignoringOtherApps: true)
-            if let swiftUIOpenAction {
-                swiftUIOpenAction()
-            } else if !performMainMenuSettingsAction() {
-                NSApp.sendAction(Selector(("showSettingsWindow:")), to: nil, from: nil)
-            }
-
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                NSApp.activate(ignoringOtherApps: true)
-                if let settingsWindow = NSApp.windows.first(where: isSettingsWindow) {
-                    settingsWindow.makeKeyAndOrderFront(nil)
-                }
-            }
+            SettingsWindowController.shared.show(category: category)
         }
     }
 
@@ -61,13 +43,5 @@ enum SettingsWindowOpener {
             }
         }
         return nil
-    }
-
-    private static func isSettingsWindow(_ window: NSWindow) -> Bool {
-        window.isVisible
-            && window.level == .normal
-            && !(window is NSPanel)
-            && window.styleMask.contains(.titled)
-            && window.identifier?.rawValue != PanelKeyWindowRole.aboutIdentifier
     }
 }

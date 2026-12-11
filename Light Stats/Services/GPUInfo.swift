@@ -69,12 +69,14 @@ nonisolated enum GPUInfo {
             defer { IOObjectRelease(entry) }
             acceleratorCount += 1
 
-            var properties: Unmanaged<CFMutableDictionary>?
-            if IORegistryEntryCreateCFProperties(entry, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
-               let dict = properties?.takeRetainedValue() as? [String: Any],
-               let perfStats = dict["PerformanceStatistics"] as? [String: Any] {
+            let propRef = IORegistryEntryCreateCFProperty(
+                entry,
+                "PerformanceStatistics" as CFString,
+                kCFAllocatorDefault,
+                0
+            )
+            if let perfStats = propRef?.takeRetainedValue() as? [String: Any] {
                 statisticsCount += 1
-                observedKeys.formUnion(perfStats.keys)
                 for key in candidateKeys {
                     guard let utilization = (perfStats[key] as? NSNumber)?.doubleValue else { continue }
                     DiagnosticLogService.recordProbe(
@@ -87,6 +89,7 @@ nonisolated enum GPUInfo {
                     )
                     return GPUProbe(usage: utilization, reasonCode: GPUReason.valueRead, selectedKey: key)
                 }
+                observedKeys.formUnion(perfStats.keys)
             }
 
             entry = IOIteratorNext(iterator)

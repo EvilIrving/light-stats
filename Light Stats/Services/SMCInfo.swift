@@ -24,6 +24,29 @@ nonisolated enum SMCInfo {
     private static let maxCacheAge: TimeInterval = 10  // 10 seconds
 
     static let fanProbeCache = FanProbeCache()
+    static let keyMetadataCache = KeyMetadataCache()
+
+    enum CachedKeyMetadata: Sendable, Equatable {
+        case missing
+        case valid(dataSize: UInt32, dataType: UInt32)
+    }
+
+    final class KeyMetadataCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: [UInt32: CachedKeyMetadata] = [:]
+
+        func lookup(_ keyCode: UInt32) -> CachedKeyMetadata? {
+            lock.withLock { storage[keyCode] }
+        }
+
+        func store(_ metadata: CachedKeyMetadata, for keyCode: UInt32) {
+            lock.withLock { storage[keyCode] = metadata }
+        }
+
+        func reset() {
+            lock.withLock { storage.removeAll() }
+        }
+    }
 
     // MARK: - Probe results
 
@@ -257,6 +280,7 @@ nonisolated enum SMCInfo {
     /// (stale handle after sleep/wake) so the next `ensureConnection()` will
     /// open a fresh one.
     static func invalidateConnection() {
+        keyMetadataCache.reset()
         connLock.lock()
         if conn != 0 {
             IOServiceClose(conn)
@@ -373,18 +397,16 @@ nonisolated enum SMCInfo {
         return (nil, log)
     }
 
-    private static func readTemperature(key: String) -> Double? {
-        guard key.count == 4 else { return nil }
-
-        let keyCode = fourCharCode(key)
+    private static func resolveKeyMetadata(for keyCode: UInt32) -> CachedKeyMetadata {
+        if let cached = keyMetadataCache.lookup(keyCode) {
+            return cached
+        }
         var inputStruct = SMCParamStruct()
         var outputStruct = SMCParamStruct()
-
         inputStruct.key = keyCode
         inputStruct.data8 = kSMCGetKeyInfo
-
         var outputSize = MemoryLayout<SMCParamStruct>.size
-        var result = IOConnectCallStructMethod(
+        let result = IOConnectCallStructMethod(
             conn,
             2,
             &inputStruct,
@@ -392,29 +414,35 @@ nonisolated enum SMCInfo {
             &outputStruct,
             &outputSize
         )
-
         guard result == kIOReturnSuccess, outputStruct.result == 0 else {
+            keyMetadataCache.store(.missing, for: keyCode)
+            return .missing
+        }
+        let metadata = CachedKeyMetadata.valid(
+            dataSize: outputStruct.keyInfo.dataSize,
+            dataType: outputStruct.keyInfo.dataType
+        )
+        keyMetadataCache.store(metadata, for: keyCode)
+        return metadata
+    }
+
+    private static func readTemperature(key: String) -> Double? {
+        guard key.count == 4 else { return nil }
+        let keyCode = fourCharCode(key)
+        guard case let .valid(rawSize, dataType) = resolveKeyMetadata(for: keyCode) else {
             return nil
         }
+        let dataSize = Int(rawSize)
+        guard dataSize >= 2 && dataSize <= 32 else { return nil }
 
-        let dataSize = Int(outputStruct.keyInfo.dataSize)
-        guard dataSize > 0 && dataSize <= 32 else { return nil }
-
-        let dataType = outputStruct.keyInfo.dataType
-        let typeStr = String(format: "%c%c%c%c",
-                             (dataType >> 24) & 0xFF,
-                             (dataType >> 16) & 0xFF,
-                             (dataType >> 8) & 0xFF,
-                             dataType & 0xFF)
-
-        inputStruct = SMCParamStruct()
+        var inputStruct = SMCParamStruct()
         inputStruct.key = keyCode
-        inputStruct.keyInfo.dataSize = outputStruct.keyInfo.dataSize
+        inputStruct.keyInfo.dataSize = rawSize
         inputStruct.data8 = kSMCReadKey
 
-        outputStruct = SMCParamStruct()
-        outputSize = MemoryLayout<SMCParamStruct>.size
-        result = IOConnectCallStructMethod(
+        var outputStruct = SMCParamStruct()
+        var outputSize = MemoryLayout<SMCParamStruct>.size
+        let result = IOConnectCallStructMethod(
             conn,
             2,
             &inputStruct,
@@ -422,19 +450,48 @@ nonisolated enum SMCInfo {
             &outputStruct,
             &outputSize
         )
-
         guard result == kIOReturnSuccess, outputStruct.result == 0 else {
             return nil
         }
-
-        var bytes = [UInt8]()
-        withUnsafeBytes(of: outputStruct.bytes) { ptr in
-            for i in 0..<dataSize {
-                bytes.append(ptr[i])
-            }
+        return withUnsafeBytes(of: outputStruct.bytes) { ptr in
+            parseTemperatureBuffer(ptr, count: dataSize, dataType: dataType)
         }
+    }
 
-        return parseTemperatureValue(bytes: bytes, typeStr: typeStr)
+    nonisolated static func parseTemperatureBuffer(
+        _ ptr: UnsafeRawBufferPointer,
+        count: Int,
+        dataType: UInt32
+    ) -> Double? {
+        guard count >= 2, ptr.count >= count else { return nil }
+        switch dataType {
+        case 0x7370_3738: // "sp78"
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 256.0
+        case 0x7370_3837: // "sp87"
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 128.0
+        case 0x7370_3936: // "sp96"
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 64.0
+        case 0x666C_7420: // "flt "
+            guard count >= 4 else { return nil }
+            var floatValue: Float = 0
+            withUnsafeMutableBytes(of: &floatValue) { dest in
+                for index in 0..<4 {
+                    dest[index] = ptr[index]
+                }
+            }
+            return Double(floatValue)
+        case 0x7569_3820: // "ui8 "
+            return Double(ptr[0])
+        case 0x7569_3136: // "ui16"
+            let value = UInt16(ptr[0]) << 8 | UInt16(ptr[1])
+            return Double(value)
+        default:
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 256.0
+        }
     }
 
     /// 根据类型字符串解析温度
@@ -485,44 +542,24 @@ nonisolated enum SMCInfo {
         guard key.count == 4 else { return (.missing, nil) }
 
         let keyCode = fourCharCode(key)
-
-        // Step 1: Get key info to know the data size
-        var inputStruct = SMCParamStruct()
-        var outputStruct = SMCParamStruct()
-
-        inputStruct.key = keyCode
-        inputStruct.data8 = kSMCGetKeyInfo
-
-        var outputSize = MemoryLayout<SMCParamStruct>.size
-
-        var result = IOConnectCallStructMethod(
-            conn,
-            2,  // kSMCHandleYPCEvent
-            &inputStruct,
-            MemoryLayout<SMCParamStruct>.size,
-            &outputStruct,
-            &outputSize
-        )
-
-        guard result == kIOReturnSuccess, outputStruct.result == 0 else {
+        guard case let .valid(rawSize, _) = resolveKeyMetadata(for: keyCode) else {
             return (.missing, nil)
         }
 
-        let dataSize = Int(outputStruct.keyInfo.dataSize)
+        let dataSize = Int(rawSize)
         guard dataSize > 0 && dataSize <= 32 else { return (.failed, nil) }
 
-        // Step 2: Read the actual data
-        inputStruct = SMCParamStruct()
+        var inputStruct = SMCParamStruct()
         inputStruct.key = keyCode
-        inputStruct.keyInfo.dataSize = outputStruct.keyInfo.dataSize
+        inputStruct.keyInfo.dataSize = rawSize
         inputStruct.data8 = kSMCReadKey
 
-        outputStruct = SMCParamStruct()
-        outputSize = MemoryLayout<SMCParamStruct>.size
+        var outputStruct = SMCParamStruct()
+        var outputSize = MemoryLayout<SMCParamStruct>.size
 
-        result = IOConnectCallStructMethod(
+        let result = IOConnectCallStructMethod(
             conn,
-            2,  // kSMCHandleYPCEvent
+            2,
             &inputStruct,
             MemoryLayout<SMCParamStruct>.size,
             &outputStruct,
@@ -533,11 +570,11 @@ nonisolated enum SMCInfo {
             return (.failed, nil)
         }
 
-        // Extract bytes from output
         var bytes = [UInt8]()
+        bytes.reserveCapacity(dataSize)
         withUnsafeBytes(of: outputStruct.bytes) { ptr in
-            for i in 0..<dataSize {
-                bytes.append(ptr[i])
+            for index in 0..<dataSize {
+                bytes.append(ptr[index])
             }
         }
 

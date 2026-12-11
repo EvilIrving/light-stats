@@ -5,10 +5,11 @@
 //  Created on 2024/12/24.
 //
 
-import Foundation
 import Combine
+import Foundation
+import LightStatsCore
 
-private struct SystemSnapshot {
+struct SystemSnapshot {
     let cpuUsage: Double
     let cpuUserUsage: Double
     let cpuSystemUsage: Double
@@ -37,10 +38,8 @@ private struct SystemSnapshot {
     /// Internal-battery hardware fact — false on desktop Macs with no battery.
     let hasBatteryHardware: Bool
     let health: HealthScore
-    // Phase 2: 电池/功耗 + 磁盘 IO
     let battery: BatteryInfo
     let diskIO: DiskIOStats
-    // Phase 1: 网络 / 代理 / 出口节点
     let proxyConfig: ProxyConfig
     let primaryIP: String?
     let exitNode: ExitNode?
@@ -115,6 +114,18 @@ private actor MonitorSampler {
     private lazy var selfMonitoringService = SelfMonitoringService()
     private var previousHealth: HealthScore?
 
+    private var cachedCoreUsages: [Double] = []
+    private var cachedDiskInfo = DiskInfo.Info(total: 0, used: 0, available: 0)
+    private var cachedDiskIO: DiskIOStats = .zero
+    private var cachedGPUUsage: Double?
+    private var cachedCPUTemperature: Double?
+    private var cachedFanSpeed: Int?
+    private var cachedHasFanHardware = true
+    private var cachedBattery: BatteryInfo = .noBattery
+    private var cachedProxyConfig: ProxyConfig = .none
+    private var cachedPrimaryIP: String?
+    private var cachedExitNode: ExitNode?
+
     private func getCPUInfo() -> CPUInfo {
         if let cpuInfo {
             return cpuInfo
@@ -134,69 +145,62 @@ private actor MonitorSampler {
         return info
     }
 
-    func collect(topProcessCount: Int,
-                 collectTopProcesses: Bool,
-                 exitDetectionEnabled: Bool,
-                 exitProvider: ExitNodeProvider,
-                 exitCacheTTL: TimeInterval,
-                 healthToggles: HealthScoreService.DimensionToggles,
-                 selfMonitoringSessionID: String?) async -> SystemSnapshot {
+    func collect(
+        plan: MonitorSamplingPlan,
+        topProcessCount: Int,
+        exitDetectionEnabled: Bool,
+        exitProvider: ExitNodeProvider,
+        exitCacheTTL: TimeInterval,
+        healthToggles: HealthScoreService.DimensionToggles,
+        selfMonitoringSessionID: String?
+    ) async -> SystemSnapshot {
         let cpuInfo = getCPUInfo()
         let networkInfo = getNetworkInfo()
 
-        // 进程榜仅在弹窗打开且到达节流间隔时采集；否则跳过 `ps -A`，本轮置 nil 保留旧值。
-        async let topProcesses: [TopProcess]? = collectTopProcesses
+        async let topProcesses: [TopProcess]? = plan.collectTopProcesses
             ? ProcessStats.getTopCPUProcesses(count: topProcessCount)
             : nil
-        // 出口探测可能走网络，尽早起 async let 让它与其它采集并行；关闭时直接为 nil。
-        async let exitNodeResult: ExitNode? = exitDetectionEnabled
+        async let exitNodeResult: ExitNode? = plan.collectExitNode
             ? exitNodeService.fetch(provider: exitProvider, cacheTTL: exitCacheTTL)
             : nil
-        // 电池采集走 actor，与其它采集并行。
-        async let batteryResult = powerService.current()
+        async let batteryResult: BatteryInfo? = plan.collectBattery
+            ? powerService.current(includeSystemHealth: plan.includeBatterySystemHealth)
+            : nil
 
         let cpuUsage = cpuInfo.getCPUUsage()
-        let coreUsages = cpuInfo.getPerCoreUsage()
         let loadAverage = CPUInfo.getLoadAverage()
         let coreTopology = cpuInfo.getCoreTopology()
-
         let detailedMemory = MemoryInfo.getDetailedMemoryInfo()
-        let diskInfo = DiskInfo.getDiskInfo()
         let networkStats = networkInfo.getNetworkStats()
-        let gpuUsage = GPUInfo.getGPUUsage()
-        let cpuTemperature = SMCInfo.getCPUTemperature()
-        let fanProbe = SMCInfo.getFanProbe()
-        let fanSpeed = fanProbe.rpm
-        let hasFanHardware = FanHardwarePolicy.shouldShowSurfaces(reasonCode: fanProbe.reasonCode)
-
-        // 磁盘 IO 是 nonisolated 纯 syscall（差值法），在采集 actor 上同步执行。
-        let diskIO = diskIOService.sample()
-        // 换页速率同为差值法 syscall，与磁盘 IO 一致在采集 actor 上同步执行。
         let swapActivityMBs = pageRateService.sample()
+        refreshCachedSensors(plan: plan, cpuInfo: cpuInfo, networkInfo: networkInfo)
 
-        // 本地代理探测与主接口 IP 都是 nonisolated 纯 syscall，在采集 actor 上同步执行（不占主线程）。
-        let proxyConfig = ProxyDetector.shared.currentProxyConfig()
-        let primaryIP = networkInfo.primaryInterface()?.ip
-        let exitNode = await exitNodeResult
-        let route = classifyRoute(proxy: proxyConfig, exit: exitNode)
-        let battery = await batteryResult
+        if !exitDetectionEnabled {
+            cachedExitNode = nil
+        } else if let fetchedExitNode = await exitNodeResult {
+            cachedExitNode = fetchedExitNode
+        }
+
+        let hasBatteryHardware = BatteryHardwarePolicy.shouldShowSurfaces(
+            hasInternalBattery: DeviceCapabilities.hasBatteryHardware
+        )
+        if !hasBatteryHardware {
+            cachedBattery = .noBattery
+        } else if let freshBattery = await batteryResult {
+            cachedBattery = freshBattery
+        }
+
+        let route = classifyRoute(proxy: cachedProxyConfig, exit: cachedExitNode)
         let thermalState = ProcessInfo.processInfo.thermalState
-        let rawHealth = HealthScoreService.compute(
-            cpu: cpuUsage.total,
-            memoryPressure: detailedMemory.pressureLevel,
+        let health = computeSmoothedHealth(
+            cpuTotal: cpuUsage.total,
+            detailedMemory: detailedMemory,
             swapActivityMBs: swapActivityMBs,
             load1: loadAverage.load1,
             coreCount: coreTopology.totalCores,
-            temp: cpuTemperature,
             thermalState: thermalState,
-            gpu: gpuUsage,
-            batteryState: battery.state,
-            batteryPercent: battery.percent,
-            diskIO: diskIO.readMBs + diskIO.writeMBs,
             toggles: healthToggles
         )
-        let health = HealthScoreService.smooth(current: rawHealth, previous: previousHealth)
-        previousHealth = health
         let selfMonitoring: SelfMonitoringSample? = if let selfMonitoringSessionID {
             await selfMonitoringService.sample(sessionID: selfMonitoringSessionID)
         } else {
@@ -207,39 +211,96 @@ private actor MonitorSampler {
             cpuUsage: cpuUsage.total,
             cpuUserUsage: cpuUsage.user,
             cpuSystemUsage: cpuUsage.system,
-            coreUsages: coreUsages,
+            coreUsages: cachedCoreUsages,
             coreTopology: coreTopology,
             loadAverage: loadAverage,
             topCPUProcesses: await topProcesses,
-            gpuUsage: gpuUsage,
+            gpuUsage: cachedGPUUsage,
             memoryUsage: detailedMemory.usagePercent,
             memoryUsed: detailedMemory.used,
             memoryTotal: detailedMemory.total,
             memoryPressure: detailedMemory.pressureLevel,
             swapUsed: detailedMemory.swapUsed,
             swapActivityMBs: swapActivityMBs,
-            diskUsed: diskInfo.used,
-            diskTotal: diskInfo.total,
-            diskAvailable: diskInfo.available,
+            diskUsed: cachedDiskInfo.used,
+            diskTotal: cachedDiskInfo.total,
+            diskAvailable: cachedDiskInfo.available,
             networkUpload: networkStats.uploadSpeed,
             networkDownload: networkStats.downloadSpeed,
-            cpuTemperature: cpuTemperature,
+            cpuTemperature: cachedCPUTemperature,
             thermalState: String(describing: thermalState),
-            fanSpeed: fanSpeed,
-            hasFanHardware: hasFanHardware,
-            hasBatteryHardware: BatteryHardwarePolicy.shouldShowSurfaces(
-                hasInternalBattery: DeviceCapabilities.hasBatteryHardware
-            ),
+            fanSpeed: cachedFanSpeed,
+            hasFanHardware: cachedHasFanHardware,
+            hasBatteryHardware: hasBatteryHardware,
             health: health,
-            battery: battery,
-            diskIO: diskIO,
-            proxyConfig: proxyConfig,
-            primaryIP: primaryIP,
-            exitNode: exitNode,
+            battery: cachedBattery,
+            diskIO: cachedDiskIO,
+            proxyConfig: cachedProxyConfig,
+            primaryIP: cachedPrimaryIP,
+            exitNode: cachedExitNode,
             route: route,
             selfMonitoring: selfMonitoring,
             selfMonitoringSessionID: selfMonitoringSessionID
         )
+    }
+
+    private func refreshCachedSensors(
+        plan: MonitorSamplingPlan,
+        cpuInfo: CPUInfo,
+        networkInfo: NetworkInfo
+    ) {
+        if plan.collectPerCoreCPU {
+            cachedCoreUsages = cpuInfo.getPerCoreUsage()
+        }
+        if plan.collectDisk {
+            cachedDiskInfo = DiskInfo.getDiskInfo()
+        }
+        if plan.collectGPU {
+            cachedGPUUsage = GPUInfo.getGPUUsage()
+        }
+        if plan.collectCPUTemperature {
+            cachedCPUTemperature = SMCInfo.getCPUTemperature()
+        }
+        if plan.collectFan {
+            let fanProbe = SMCInfo.getFanProbe()
+            cachedFanSpeed = fanProbe.rpm
+            cachedHasFanHardware = FanHardwarePolicy.shouldShowSurfaces(reasonCode: fanProbe.reasonCode)
+        }
+        if plan.collectDiskIO {
+            cachedDiskIO = diskIOService.sample()
+        }
+        if plan.collectNetworkDetails {
+            cachedProxyConfig = ProxyDetector.shared.currentProxyConfig()
+            cachedPrimaryIP = networkInfo.primaryInterface()?.ip
+        }
+    }
+
+    private func computeSmoothedHealth(
+        cpuTotal: Double,
+        detailedMemory: MemoryInfo.DetailedInfo,
+        swapActivityMBs: Double,
+        load1: Double,
+        coreCount: Int,
+        thermalState: ProcessInfo.ThermalState,
+        toggles: HealthScoreService.DimensionToggles
+    ) -> HealthScore {
+        let rawHealth = HealthScoreService.compute(
+            cpu: cpuTotal,
+            memoryPressure: detailedMemory.pressureLevel,
+            swapActivityMBs: swapActivityMBs,
+            load1: load1,
+            coreCount: coreCount,
+            temp: cachedCPUTemperature,
+            thermalState: thermalState,
+            gpu: cachedGPUUsage,
+            batteryState: cachedBattery.state,
+            batteryPercent: cachedBattery.percent,
+            diskIO: cachedDiskIO.readMBs + cachedDiskIO.writeMBs,
+            toggles: toggles
+        )
+        let health = HealthScoreService.smooth(current: rawHealth, previous: previousHealth)
+        previousHealth = health
+        return health
     }
 }
 
@@ -253,29 +314,18 @@ final class SystemMonitor: ObservableObject {
     var cpuUserUsage: Double = 0
     var cpuSystemUsage: Double = 0
     var coreUsages: [Double] = []
-
-    // Core topology (Apple Silicon P/E cores)
     var coreTopology: CoreTopology = .unknown
-
-    // Load average (1, 5, 15 minutes)
     var loadAverage: LoadAverage = .zero
-
-    // Top CPU processes
     var topCPUProcesses: [TopProcess] = []
-
     var gpuUsage: Double?
-
     var memoryUsage: Double = 0
     var memoryUsed: UInt64 = 0
     var memoryTotal: UInt64 = 0
-
     var diskUsed: UInt64 = 0
     var diskTotal: UInt64 = 0
     var diskAvailable: UInt64 = 0
-
-    var networkUpload: Double = 0  // bytes per second
-    var networkDownload: Double = 0  // bytes per second
-
+    var networkUpload: Double = 0
+    var networkDownload: Double = 0
     var cpuTemperature: Double?
     var fanSpeed: Int?
     /// Optimistic until the first probe; only `noFanKeys` flips this to false.
@@ -287,11 +337,8 @@ final class SystemMonitor: ObservableObject {
     /// 各指标最近一段时间的取值序列，供弹窗 sparkline 折线读取（只读）。
     private(set) var trends: MetricTrends = .empty
 
-    // Phase 2: 电池/功耗 + 磁盘 IO
     var battery: BatteryInfo = .noBattery
     var diskIO: DiskIOStats = .zero
-
-    // Phase 1: 网络 / 代理 / 出口节点
     var proxyConfig: ProxyConfig = .none
     var primaryIP: String?
     var exitNode: ExitNode?
@@ -299,6 +346,9 @@ final class SystemMonitor: ObservableObject {
 
     let visibility = PopoverVisibilityState()
     let hardwareCapabilities = HardwareCapabilitiesState()
+
+    var lastCapabilityFingerprint: DiagnosticCapabilityFingerprint?
+    var lastCapabilityHeartbeatCheckAt: Date = .distantPast
 
     private let statusBarSubject = CurrentValueSubject<StatusBarSnapshot, Never>(.initial)
     var statusBarMetricsPublisher: AnyPublisher<StatusBarSnapshot, Never> {
@@ -319,27 +369,24 @@ final class SystemMonitor: ObservableObject {
     private var pendingUpdate = false
     private var latestSnapshot: SystemSnapshot?
     private var hasUnpublishedPanelSnapshot = false
+    private var hasCompletedInitialHardwareProbe = false
 
-    // 趋势历史：时间戳随绘图值一起保留，唤醒后可立即裁掉三小时外的陈旧数据。
     private var trendSamples: [MetricTrendSample] = []
     private var trendAccumulator: MetricTrendAccumulator?
     private var lastTrendWriteAt: Date?
     private var hasRestoredTrendHistory = false
 
-    /// 弹窗是否可见：进程榜只在弹窗内展示，关闭时不采集；
-    /// 同时也是弹窗内逐帧动画（主题场景、风扇）的开关——隐藏的 hosting view
-    /// 不会自动暂停 `TimelineView`，视图必须自己读这个标志。
     private(set) var popoverVisible = false
-    /// 上次采集进程榜的时间，用于按 `topProcessRefreshInterval` 节流。
+    private(set) var activePopoverTab = 0
     private var lastTopProcessSampleAt: Date = .distantPast
+    private var lastDiskSampleAt: Date = .distantPast
+    private var lastTemperatureSampleAt: Date = .distantPast
 
     // MARK: - Singleton
 
     static let shared = SystemMonitor()
 
-    private init() {
-        // Warmup is done by MonitorSampler.
-    }
+    private init() {}
 
     // MARK: - Public Methods
 
@@ -351,7 +398,6 @@ final class SystemMonitor: ObservableObject {
         }
         requestUpdate()
 
-        // Periodic updates
         let scheduled = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             guard let self else { return }
             MainActor.assumeIsolated {
@@ -373,8 +419,6 @@ final class SystemMonitor: ObservableObject {
         pendingUpdate = false
     }
 
-    /// 弹窗显示/隐藏时由 AppDelegate 调用。打开时立即把最新快照同步给视图，
-    /// 并触发一次采样让进程榜尽快填充（重置节流计时，绕过 5 秒间隔）。
     func setPopoverVisible(_ visible: Bool) {
         guard popoverVisible != visible else { return }
         popoverVisible = visible
@@ -382,11 +426,28 @@ final class SystemMonitor: ObservableObject {
         if visible {
             syncPublishedSnapshotIfNeeded()
             lastTopProcessSampleAt = .distantPast
+            lastDiskSampleAt = .distantPast
+            lastTemperatureSampleAt = .distantPast
             requestUpdate()
         }
     }
 
-    /// Ensures view-facing properties reflect the latest sampled snapshot (e.g. before panel open or debug capture).
+    func setActivePopoverTab(_ tab: Int) {
+        guard activePopoverTab != tab else { return }
+        activePopoverTab = tab
+        if popoverVisible, tab == 0 {
+            lastTopProcessSampleAt = .distantPast
+            lastDiskSampleAt = .distantPast
+            requestUpdate()
+        }
+    }
+
+    func clearPopoverOnlyState() {
+        guard !popoverVisible else { return }
+        topCPUProcesses.removeAll(keepingCapacity: false)
+        trends = .empty
+    }
+
     func syncPublishedSnapshotIfNeeded() {
         guard hasUnpublishedPanelSnapshot, let snapshot = latestSnapshot else { return }
         publishPanelState(from: snapshot)
@@ -406,23 +467,62 @@ final class SystemMonitor: ObservableObject {
                 self.pendingUpdate = false
                 let settings = SettingsManager.shared
                 let now = Date()
-                // 进程榜：仅在弹窗可见且距上次采集≥节流间隔时采集。
-                let collectTopProcesses = self.popoverVisible
-                    && now.timeIntervalSince(self.lastTopProcessSampleAt) >= AppConfig.topProcessRefreshInterval
-                if collectTopProcesses {
+                let sessionID = PerformanceRecordingManager.shared.sessionIDForCapture(at: now)
+                let diagnosticDue = DiagnosticLogService.shouldRecordSample(
+                    category: "system",
+                    action: "collected",
+                    at: now
+                )
+                let trendBucketDue = self.trendAccumulator.map {
+                    now.timeIntervalSince($0.startedAt) >= MetricTrendStore.sampleInterval
+                } ?? true
+
+                let plan = MonitorSamplingPlan.resolve(
+                    MonitorSamplingPlan.Inputs(
+                        popoverVisible: self.popoverVisible,
+                        activePopoverTab: self.activePopoverTab,
+                        isSelfMonitoring: sessionID != nil,
+                        diagnosticSampleDue: diagnosticDue,
+                        trendBucketDue: trendBucketDue,
+                        hasCompletedInitialHardwareProbe: self.hasCompletedInitialHardwareProbe,
+                        hasFanHardware: self.hasFanHardware,
+                        hasBatteryHardware: self.hasBatteryHardware,
+                        showGPU: settings.showGPU,
+                        showDisk: settings.showDisk,
+                        showFan: settings.showFan,
+                        showBattery: settings.showBattery,
+                        showHealth: settings.showHealth,
+                        statusBarRunnerEnabled: settings.statusBarRunnerEnabled,
+                        runnerDriverMetric: settings.statusBarRunner.driverMetric,
+                        healthToggles: settings.healthDimensionToggles,
+                        exitNodeDetectionEnabled: settings.exitNodeDetectionEnabled,
+                        secondsSinceLastTopProcessSample: now.timeIntervalSince(self.lastTopProcessSampleAt),
+                        secondsSinceLastDiskSample: now.timeIntervalSince(self.lastDiskSampleAt),
+                        secondsSinceLastTemperatureSample: now.timeIntervalSince(self.lastTemperatureSampleAt)
+                    )
+                )
+                if plan.collectTopProcesses {
                     self.lastTopProcessSampleAt = now
                 }
+                if plan.collectDisk {
+                    self.lastDiskSampleAt = now
+                }
+                if plan.collectCPUTemperature {
+                    self.lastTemperatureSampleAt = now
+                }
+
                 let snapshot = await self.sampler.collect(
+                    plan: plan,
                     topProcessCount: AppConfig.topCPUProcessCount,
-                    collectTopProcesses: collectTopProcesses,
                     exitDetectionEnabled: settings.exitNodeDetectionEnabled,
                     exitProvider: settings.exitNodeProvider,
                     exitCacheTTL: AppConfig.exitNodeCacheTTL,
                     healthToggles: settings.healthDimensionToggles,
-                    selfMonitoringSessionID: PerformanceRecordingManager.shared.sessionIDForCapture(at: now)
+                    selfMonitoringSessionID: sessionID
                 )
                 guard !Task.isCancelled else { break }
-                await self.applySnapshot(snapshot)
+                self.hasCompletedInitialHardwareProbe = true
+                await self.applySnapshot(snapshot, at: now)
             }
 
             guard self.updateGeneration == generation else { return }
@@ -430,7 +530,7 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    private func applySnapshot(_ snapshot: SystemSnapshot) async {
+    private func applySnapshot(_ snapshot: SystemSnapshot, at now: Date) async {
         latestSnapshot = snapshot
         hasFanHardware = snapshot.hasFanHardware
         hasBatteryHardware = snapshot.hasBatteryHardware
@@ -455,7 +555,7 @@ final class SystemMonitor: ObservableObject {
             hasBatteryHardware: snapshot.hasBatteryHardware
         ))
 
-        await pushTrends(snapshot, at: Date(), publishToViews: false)
+        await pushTrends(snapshot, at: now, publishToViews: false)
 
         if popoverVisible {
             publishPanelState(from: snapshot)
@@ -463,7 +563,7 @@ final class SystemMonitor: ObservableObject {
             hasUnpublishedPanelSnapshot = true
         }
 
-        recordDiagnosticSnapshot(snapshot)
+        recordDiagnosticSnapshot(snapshot, at: now)
         recordSelfMonitoringSnapshot(snapshot)
     }
 
@@ -472,10 +572,11 @@ final class SystemMonitor: ObservableObject {
         cpuUsage = snapshot.cpuUsage
         cpuUserUsage = snapshot.cpuUserUsage
         cpuSystemUsage = snapshot.cpuSystemUsage
-        coreUsages = snapshot.coreUsages
+        if !snapshot.coreUsages.isEmpty {
+            coreUsages = snapshot.coreUsages
+        }
         coreTopology = snapshot.coreTopology
         loadAverage = snapshot.loadAverage
-        // nil 表示本轮未采集进程榜，保留上一次的值。
         if let topProcesses = snapshot.topCPUProcesses {
             topCPUProcesses = topProcesses
         }
@@ -501,157 +602,6 @@ final class SystemMonitor: ObservableObject {
         route = snapshot.route
         trends = makeMetricTrends()
         hasUnpublishedPanelSnapshot = false
-    }
-
-    private func recordDiagnosticSnapshot(_ snapshot: SystemSnapshot) {
-        typealias Value = DiagnosticLogService.Value
-        typealias Field = DiagnosticLogService.Field
-        func field(_ value: Value) -> Field { .privateValue(value) }
-        func optionalDouble(_ value: Double?) -> Field { field(value.map(Value.double) ?? .null) }
-        func optionalInteger(_ value: Int?) -> Field {
-            field(value.map { .integer(Int64($0)) } ?? .null)
-        }
-
-        let healthBreakdown = Value.object(snapshot.health.breakdown.mapValues(Value.double))
-        var fields: [String: Field] = [:]
-        fields["cpu.totalPercent"] = field(.double(snapshot.cpuUsage))
-        fields["load.1m"] = field(.double(snapshot.loadAverage.load1))
-        fields["gpu.percent"] = optionalDouble(snapshot.gpuUsage)
-        fields["memory.pressure"] = field(.string(String(describing: snapshot.memoryPressure)))
-        fields["memory.swapUsedBytes"] = field(.unsignedInteger(snapshot.swapUsed))
-        fields["memory.swapActivityMBs"] = field(.double(snapshot.swapActivityMBs))
-        fields["disk.readMBs"] = field(.double(snapshot.diskIO.readMBs))
-        fields["disk.writeMBs"] = field(.double(snapshot.diskIO.writeMBs))
-        fields["network.uploadBytesPerSecond"] = field(.double(snapshot.networkUpload))
-        fields["network.downloadBytesPerSecond"] = field(.double(snapshot.networkDownload))
-        fields["temperature.cpuCelsius"] = optionalDouble(snapshot.cpuTemperature)
-        fields["temperature.thermalState"] = field(.string(snapshot.thermalState))
-        fields["fan.rpm"] = optionalInteger(snapshot.fanSpeed)
-        fields["battery.state"] = field(.string(String(describing: snapshot.battery.state)))
-        fields["battery.percent"] = field(.double(snapshot.battery.percent))
-        fields["battery.cycleCount"] = optionalInteger(snapshot.battery.cycleCount)
-        fields["battery.healthPercent"] = optionalInteger(snapshot.battery.healthPercent)
-        fields["battery.conditionOK"] = field(snapshot.battery.conditionOK.map(Value.bool) ?? .null)
-        fields["battery.powerWatts"] = optionalDouble(snapshot.battery.powerWatts)
-        fields["battery.temperatureCelsius"] = optionalDouble(snapshot.battery.temperature)
-        fields["health.score"] = field(.integer(Int64(snapshot.health.score)))
-        fields["health.breakdown"] = field(healthBreakdown)
-        // 可用性跟着每个采样走：只写「变更时」，读样本的人就只能看到一排 null。
-        for (key, value) in capabilityFields(snapshot) {
-            fields[key] = value
-        }
-        recordCapabilityState(snapshot)
-        recordCoreCollectorProbes(snapshot)
-        DiagnosticLogService.recordSample(category: "system", action: "collected", fields: fields)
-    }
-
-    /// 能力可用性字段。采样行与 `capabilitiesChanged` 共用同一份定义，避免两处说法不一致。
-    private func capabilityFields(_ snapshot: SystemSnapshot) -> [String: DiagnosticLogService.Field] {
-        let battery = snapshot.battery
-        return [
-            "battery.available": .privateValue(.bool(battery.state != .noBattery)),
-            "battery.cycleCount.available": .privateValue(.bool(battery.cycleCount != nil)),
-            "battery.health.available": .privateValue(.bool(battery.healthPercent != nil)),
-            "battery.power.available": .privateValue(.bool(battery.powerWatts != nil)),
-            "battery.temperature.available": .privateValue(.bool(battery.temperature != nil)),
-            "cpuTemperature.available": .privateValue(.bool(snapshot.cpuTemperature != nil)),
-            "fan.available": .privateValue(.bool(snapshot.fanSpeed != nil)),
-            "gpu.available": .privateValue(.bool(snapshot.gpuUsage != nil))
-        ]
-    }
-
-    private func recordCapabilityState(_ snapshot: SystemSnapshot) {
-        DiagnosticLogService.recordState(
-            category: "system",
-            action: "capabilitiesChanged",
-            fields: capabilityFields(snapshot)
-        )
-    }
-
-    private func recordCoreCollectorProbes(_ snapshot: SystemSnapshot) {
-        DiagnosticLogService.recordProbe(
-            component: "CPUInfo",
-            operation: "cpuStatistics",
-            status: snapshot.coreUsages.isEmpty ? .unavailable : .success,
-            reasonCode: snapshot.coreUsages.isEmpty ? "emptyPerCoreResult" : "hostStatisticsRead",
-            source: "Mach/host_statistics",
-            fields: ["coreCount": .privateValue(.integer(Int64(snapshot.coreUsages.count)))]
-        )
-        DiagnosticLogService.recordProbe(
-            component: "MemoryInfo",
-            operation: "memoryStatistics",
-            status: snapshot.memoryTotal == 0 ? .unavailable : .success,
-            reasonCode: snapshot.memoryTotal == 0 ? "zeroTotalMemory" : "hostStatisticsRead",
-            source: "Mach/host_statistics64"
-        )
-        DiagnosticLogService.recordProbe(
-            component: "DiskInfo",
-            operation: "diskCapacity",
-            status: snapshot.diskTotal == 0 ? .unavailable : .success,
-            reasonCode: snapshot.diskTotal == 0 ? "zeroVolumeCapacity" : "volumeValuesRead",
-            source: "Foundation/URLResourceValues"
-        )
-        DiagnosticLogService.recordProbe(
-            component: "NetworkInfo",
-            operation: "primaryInterface",
-            status: snapshot.primaryIP == nil ? .unavailable : .success,
-            reasonCode: snapshot.primaryIP == nil ? "noEligibleIPv4Interface" : "interfaceSelected",
-            source: "Darwin/getifaddrs"
-        )
-    }
-
-    private func recordSelfMonitoringSnapshot(_ snapshot: SystemSnapshot) {
-        guard let sample = snapshot.selfMonitoring,
-              let sessionID = snapshot.selfMonitoringSessionID else { return }
-        typealias Value = DiagnosticLogService.Value
-        typealias Field = DiagnosticLogService.Field
-        func field(_ value: Value) -> Field { .privateValue(value) }
-        func optionalDouble(_ value: Double?) -> Field { field(value.map(Value.double) ?? .null) }
-        func optionalInteger(_ value: Int?) -> Field {
-            field(value.map { .integer(Int64($0)) } ?? .null)
-        }
-
-        var fields: [String: Field] = [:]
-        fields["session.id"] = .privateValue(sessionID)
-        fields["app.cpu.percent"] = optionalDouble(sample.cpuPercent)
-        fields["app.cpu.userSeconds"] = field(.double(sample.cpuUserSeconds))
-        fields["app.cpu.systemSeconds"] = field(.double(sample.cpuSystemSeconds))
-        fields["app.memory.physicalFootprintBytes"] = field(.unsignedInteger(sample.physicalFootprintBytes))
-        fields["app.memory.peakPhysicalFootprintBytes"] = field(.unsignedInteger(sample.peakPhysicalFootprintBytes))
-        fields["app.memory.residentBytes"] = field(.unsignedInteger(sample.residentBytes))
-        fields["app.memory.wiredBytes"] = field(.unsignedInteger(sample.wiredBytes))
-        fields["app.threadCount"] = optionalInteger(sample.threadCount)
-        fields["app.wakeups.idle"] = field(.unsignedInteger(sample.idleWakeups))
-        fields["app.wakeups.interrupt"] = field(.unsignedInteger(sample.interruptWakeups))
-        fields["app.pageIns"] = field(.unsignedInteger(sample.pageIns))
-        fields["app.disk.readBytes"] = field(.unsignedInteger(sample.diskBytesRead))
-        fields["app.disk.writtenBytes"] = field(.unsignedInteger(sample.diskBytesWritten))
-        fields["system.cpu.totalPercent"] = field(.double(snapshot.cpuUsage))
-        fields["system.cpu.userPercent"] = field(.double(snapshot.cpuUserUsage))
-        fields["system.cpu.systemPercent"] = field(.double(snapshot.cpuSystemUsage))
-        fields["system.load.1m"] = field(.double(snapshot.loadAverage.load1))
-        fields["system.load.5m"] = field(.double(snapshot.loadAverage.load5))
-        fields["system.load.15m"] = field(.double(snapshot.loadAverage.load15))
-        fields["system.gpu.percent"] = optionalDouble(snapshot.gpuUsage)
-        fields["system.memory.usedBytes"] = field(.unsignedInteger(snapshot.memoryUsed))
-        fields["system.memory.totalBytes"] = field(.unsignedInteger(snapshot.memoryTotal))
-        fields["system.memory.usagePercent"] = field(.double(snapshot.memoryUsage))
-        fields["system.memory.pressure"] = field(.string(String(describing: snapshot.memoryPressure)))
-        fields["system.memory.swapUsedBytes"] = field(.unsignedInteger(snapshot.swapUsed))
-        fields["system.memory.swapActivityMBs"] = field(.double(snapshot.swapActivityMBs))
-        fields["system.disk.readMBs"] = field(.double(snapshot.diskIO.readMBs))
-        fields["system.disk.writeMBs"] = field(.double(snapshot.diskIO.writeMBs))
-        fields["system.network.uploadBytesPerSecond"] = field(.double(snapshot.networkUpload))
-        fields["system.network.downloadBytesPerSecond"] = field(.double(snapshot.networkDownload))
-        fields["system.temperature.cpuCelsius"] = optionalDouble(snapshot.cpuTemperature)
-        fields["system.temperature.thermalState"] = field(.string(snapshot.thermalState))
-        fields["system.fan.rpm"] = optionalInteger(snapshot.fanSpeed)
-        fields["system.health.score"] = field(.integer(Int64(snapshot.health.score)))
-        PerformanceLogService.record(
-            action: "sampled",
-            sessionID: sessionID,
-            fields: fields
-        )
     }
 
     private func restoreTrendHistory() {
@@ -682,7 +632,6 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    /// 45 秒桶内持续聚合；桶结束时落盘，运行中的最后一点同步显示当前聚合结果。
     private func pushTrends(_ snapshot: SystemSnapshot, at date: Date, publishToViews: Bool = true) async {
         let sample = MetricTrendSample(
             timestamp: date,
@@ -726,8 +675,6 @@ final class SystemMonitor: ObservableObject {
         }
     }
 
-    /// Persists the in-progress trend bucket when stopping monitoring (e.g. app quit),
-    /// waiting briefly so termination does not drop the final bucket.
     func flushPendingTrendBucket(timeout: TimeInterval = 0.5) {
         guard let accumulator = trendAccumulator else { return }
         let sample = accumulator.aggregatedSample()
@@ -782,7 +729,6 @@ final class SystemMonitor: ObservableObject {
         )
     }
 
-    /// 负载占用百分比：load1 ÷ 核心数，封顶 0–100。与 OverviewTabView 的口径一致。
     private func loadUsagePercent(_ snapshot: SystemSnapshot) -> Double {
         let coreCount = snapshot.coreTopology.totalCores > 0
             ? snapshot.coreTopology.totalCores

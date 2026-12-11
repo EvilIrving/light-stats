@@ -109,3 +109,25 @@ custom_rules:
       - "Light Stats/Services/DiagnosticLogService.swift"
     message: "Use AppLogger or DiagnosticLogService so the event reaches the five-day journal."
     severity: error
+  no_raw_cgimage_cropping:
+    name: "Raw CGImage Cropping"
+    regex: '\.cropping\(to:'
+    match_kinds:
+      - identifier
+      - argument
+    excluded:
+      - "Light Stats/Utilities/StandaloneBitmap.swift"
+      - "Light Stats/Views/Popover/DebugSnapshot.swift"
+    message: "Use StandaloneBitmap.croppedCopy(of:to:) so sub-images do not pin parent sprite sheets in memory."
+    severity: error
+  no_running_application_icon:
+    name: "NSRunningApplication.icon Retention"
+    regex: 'NSRunningApplication\([^)\r\n]*\)\??\.icon\b'
+    match_kinds:
+      - identifier
+      - argument
+      - typeidentifier
+      - keyword
+      - number
+    message: "Use StandaloneBitmap.decodeBundleIcon so AppKit does not cache full-size .icns bitmaps on NSRunningApplication."
+    severity: error

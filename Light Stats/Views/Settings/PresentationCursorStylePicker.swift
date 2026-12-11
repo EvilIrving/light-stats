@@ -33,7 +33,7 @@ struct PresentationCursorStylePicker: View {
             selection = style
         } label: {
             Group {
-                if let preview = PresentationCursorPreviewCache.image(for: style) {
+                if let preview = PresentationCursorAtlas.previewImage(for: style) {
                     Image(nsImage: preview)
                         .resizable()
                         .interpolation(.high)
@@ -61,20 +61,5 @@ struct PresentationCursorStylePicker: View {
         .help(name)
         .accessibilityLabel(name)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-/// Decodes each colourway's thumbnail once per process. The settings row is rebuilt on
-/// every change to the page, and re-decoding five 768×1024 atlases there would be wasted
-/// work; five 96×128 stills are ~320 KB in total.
-@MainActor
-private enum PresentationCursorPreviewCache {
-    private static var images: [PresentationCursorStyle: NSImage] = [:]
-
-    static func image(for style: PresentationCursorStyle) -> NSImage? {
-        if let cached = images[style] { return cached }
-        guard let image = PresentationCursorAtlas.previewImage(for: style) else { return nil }
-        images[style] = image
-        return image
     }
 }

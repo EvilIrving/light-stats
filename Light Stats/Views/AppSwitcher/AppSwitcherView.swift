@@ -61,9 +61,19 @@ struct AppSwitcherView: View {
         .frame(width: AppSwitcherLayout.contentWidth(for: metrics), alignment: .leading)
     }
 
+    private static let iconCache: NSCache<NSNumber, NSImage> = {
+        let cache = NSCache<NSNumber, NSImage>()
+        cache.countLimit = 32
+        return cache
+    }()
+
+    static func clearIconCache() {
+        iconCache.removeAllObjects()
+    }
+
     private func appChip(group: ApplicationWindowGroup, index: Int, iconSize: CGFloat) -> some View {
         let isSelected = index == session.groupIndex
-        return appIcon(for: group)
+        return appIcon(for: group, iconSize: iconSize)
             .frame(width: iconSize, height: iconSize)
             .padding(AppSwitcherLayout.AppChip.platePadding)
             .background(
@@ -122,8 +132,8 @@ struct AppSwitcherView: View {
     }
 
     @ViewBuilder
-    private func appIcon(for group: ApplicationWindowGroup) -> some View {
-        if let icon = NSRunningApplication(processIdentifier: group.processID)?.icon {
+    private func appIcon(for group: ApplicationWindowGroup, iconSize: CGFloat) -> some View {
+        if let icon = resolvedIcon(for: group.processID, iconSize: iconSize) {
             Image(nsImage: icon)
                 .resizable()
                 .scaledToFit()
@@ -132,5 +142,26 @@ struct AppSwitcherView: View {
                 .font(.system(size: 14))
                 .foregroundStyle(.white.opacity(0.5))
         }
+    }
+
+    private func resolvedIcon(for processID: pid_t, iconSize: CGFloat) -> NSImage? {
+        let key = NSNumber(value: processID)
+        if let cached = Self.iconCache.object(forKey: key) {
+            return cached
+        }
+        guard let running = NSRunningApplication(processIdentifier: processID) else {
+            return nil
+        }
+        let pointSide = max(iconSize, 24)
+        guard let decoded = StandaloneBitmap.decodeBundleIcon(
+            bundlePath: running.bundleURL?.path,
+            executablePath: running.executableURL?.path,
+            pointSize: NSSize(width: pointSide, height: pointSide),
+            scale: 2
+        ) else {
+            return nil
+        }
+        Self.iconCache.setObject(decoded, forKey: key)
+        return decoded
     }
 }

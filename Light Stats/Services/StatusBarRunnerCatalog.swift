@@ -35,26 +35,33 @@ final class StatusBarRunnerCatalog {
     func playbackFrames(for descriptor: StatusBarRunnerDescriptor) -> [CGImage] {
         guard descriptor.frameCount > 0,
               descriptor.framePixelWidth > 0,
-              descriptor.framePixelHeight > 0,
-              let strip = loadSpriteStrip(named: descriptor.resourceName) else {
+              descriptor.framePixelHeight > 0 else {
             return []
         }
 
         let cellWidth = descriptor.framePixelWidth
         let cellHeight = descriptor.framePixelHeight
-        var rawFrames: [CGImage] = []
-        rawFrames.reserveCapacity(descriptor.frameCount)
-
-        for index in 0..<descriptor.frameCount {
-            let cropRect = CGRect(
-                x: index * cellWidth,
-                y: 0,
-                width: cellWidth,
-                height: cellHeight
-            )
-            guard let frame = strip.cropping(to: cropRect) else { return [] }
-            rawFrames.append(frame)
+        let rawFrames: [CGImage] = autoreleasepool {
+            guard let strip = loadSpriteStrip(named: descriptor.resourceName) else {
+                return []
+            }
+            var frames: [CGImage] = []
+            frames.reserveCapacity(descriptor.frameCount)
+            for index in 0..<descriptor.frameCount {
+                let cropRect = CGRect(
+                    x: index * cellWidth,
+                    y: 0,
+                    width: cellWidth,
+                    height: cellHeight
+                )
+                guard let frame = StandaloneBitmap.croppedCopy(of: strip, to: cropRect) else {
+                    return []
+                }
+                frames.append(frame)
+            }
+            return frames
         }
+        guard rawFrames.count == descriptor.frameCount else { return [] }
 
         let indices = descriptor.frameOrder.playbackIndices(frameCount: rawFrames.count)
         return indices.compactMap { rawFrames.indices.contains($0) ? rawFrames[$0] : nil }
@@ -66,8 +73,7 @@ final class StatusBarRunnerCatalog {
         }
         guard descriptor.frameCount > 0,
               descriptor.framePixelWidth > 0,
-              descriptor.framePixelHeight > 0,
-              let strip = loadSpriteStrip(named: descriptor.resourceName) else {
+              descriptor.framePixelHeight > 0 else {
             return nil
         }
 
@@ -77,7 +83,13 @@ final class StatusBarRunnerCatalog {
             width: descriptor.framePixelWidth,
             height: descriptor.framePixelHeight
         )
-        guard let frame0 = strip.cropping(to: firstRect) else { return nil }
+        let frame0: CGImage? = autoreleasepool {
+            guard let strip = loadSpriteStrip(named: descriptor.resourceName) else {
+                return nil
+            }
+            return StandaloneBitmap.croppedCopy(of: strip, to: firstRect)
+        }
+        guard let frame0 else { return nil }
 
         let image = NSImage(
             cgImage: frame0,
@@ -112,11 +124,10 @@ final class StatusBarRunnerCatalog {
     }
 
     private func loadSpriteStrip(named resourceName: String) -> CGImage? {
-        guard let url = resourceURL(named: resourceName, extension: "png"),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+        guard let url = resourceURL(named: resourceName, extension: "png") else {
             return nil
         }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        return StandaloneBitmap.decodeUncachedImage(at: url)
     }
 
     private func resourceURL(named name: String, extension ext: String) -> URL? {

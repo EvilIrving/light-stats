@@ -146,7 +146,7 @@ struct CleanupTabView: View {
     /// Instrument themes share row geometry; ThemeChromeStyle controls visual treatment.
     private var instrumentAppList: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(appManager.runningApps) { app in
                     runningAppRow(app)
                 }

@@ -101,14 +101,18 @@ final class OpticalSceneLayer: CALayer {
         isOpaque = cornerRadius <= 0
 
         applyContentsScale(max(contentsScale, 1))
-        ensureAssetsLoaded()
+        applyFallbackCanvas()
         syncStaticStates()
 
         if !isVisible {
             stopAnimations()
+            unloadAssets()
             CATransaction.commit()
             return
         }
+
+        ensureAssetsLoaded()
+        OpticalAssetStore.retainOnly(spec: spec, includeGrain: grainEnabled)
 
         let nextSpeed = OpticalSceneMotionPolicy.playbackSpeed(
             for: self.lightFlow,
@@ -190,7 +194,7 @@ final class OpticalSceneLayer: CALayer {
         grainLayer.contentsScale = scale
     }
 
-    private func ensureAssetsLoaded() {
+    private func applyFallbackCanvas() {
         let canvas = currentSpec.fallbackCanvas
         backgroundColor = NSColor(
             srgbRed: canvas.red,
@@ -198,6 +202,10 @@ final class OpticalSceneLayer: CALayer {
             blue: canvas.blue,
             alpha: 1
         ).cgColor
+    }
+
+    private func ensureAssetsLoaded() {
+        applyFallbackCanvas()
 
         if loadedBaseAssetName != currentSpec.baseAssetName {
             baseLayer.contents = OpticalAssetStore.image(named: currentSpec.baseAssetName)
@@ -215,12 +223,28 @@ final class OpticalSceneLayer: CALayer {
             )
             loadedSecondaryAssetName = currentSpec.secondaryCaustic.assetName
         }
-        if grainEnabled, loadedGrainAssetName != currentSpec.grainAssetName {
-            grainLayer.contents = OpticalAssetStore.tiledGrainImage(
-                named: currentSpec.grainAssetName
-            )
-            loadedGrainAssetName = currentSpec.grainAssetName
+        if grainEnabled {
+            if loadedGrainAssetName != currentSpec.grainAssetName {
+                grainLayer.contents = OpticalAssetStore.tiledGrainImage(
+                    named: currentSpec.grainAssetName
+                )
+                loadedGrainAssetName = currentSpec.grainAssetName
+            }
+        } else if loadedGrainAssetName != nil {
+            grainLayer.contents = nil
+            loadedGrainAssetName = nil
         }
+    }
+
+    private func unloadAssets() {
+        baseLayer.contents = nil
+        primaryCausticLayer.contents = nil
+        secondaryCausticLayer.contents = nil
+        grainLayer.contents = nil
+        loadedBaseAssetName = nil
+        loadedPrimaryAssetName = nil
+        loadedSecondaryAssetName = nil
+        loadedGrainAssetName = nil
     }
 
     private func syncStaticStates() {

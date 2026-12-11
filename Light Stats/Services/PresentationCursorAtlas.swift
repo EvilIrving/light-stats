@@ -29,6 +29,9 @@ nonisolated enum PresentationCursorAtlas {
     /// size and centred instead of letting each cell's empty margin set the framing.
     static let previewRect = CGRect(x: 16, y: 0, width: 96, height: 128)
 
+    private static let previewCacheLock = NSLock()
+    private static var cachedPreviews: [PresentationCursorStyle: NSImage] = [:]
+
     /// Frame rectangles in atlas space — origin top-left, `y` growing downward, the
     /// same space `CGImage.cropping(to:)` uses. Index order is the playback order.
     static func frameRects(
@@ -66,38 +69,63 @@ nonisolated enum PresentationCursorAtlas {
         cellPixels: Int = PresentationCursorAtlas.cellPixels
     ) -> [CGImage] {
         frameRects(columns: columns, rows: rows, cellPixels: cellPixels)
-            .compactMap { atlas.cropping(to: $0) }
+            .compactMap { StandaloneBitmap.croppedCopy(of: atlas, to: $0) }
     }
 
     /// Decode the bundled atlas for `style`. Nil when the resource is missing or does
     /// not match the grid, so the caller can leave the real cursor alone.
     static func loadFrames(for style: PresentationCursorStyle) -> [CGImage]? {
-        guard let url = resourceURL(named: style.atlasResourceName),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let atlas = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return nil
+        autoreleasepool {
+            guard let url = resourceURL(named: style.atlasResourceName),
+                  let atlas = StandaloneBitmap.decodeUncachedImage(at: url) else {
+                return nil
+            }
+            let frames = slices(from: atlas)
+            return frames.count == frameCount ? frames : nil
         }
-        let frames = slices(from: atlas)
-        return frames.count == frameCount ? frames : nil
     }
 
     /// One frame as a still image for the settings picker, cropped to `previewRect` and
     /// sized to points at half the artwork's pixels so a 2× display stays sharp.
     static func previewImage(for style: PresentationCursorStyle, frameIndex: Int = 0) -> NSImage? {
-        let rects = frameRects()
-        guard rects.indices.contains(frameIndex),
-              let url = resourceURL(named: style.atlasResourceName),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let atlas = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            return nil
+        if frameIndex == 0 {
+            previewCacheLock.lock()
+            if let cached = cachedPreviews[style] {
+                previewCacheLock.unlock()
+                return cached
+            }
+            previewCacheLock.unlock()
         }
-        let cell = rects[frameIndex]
-        let crop = previewRect.offsetBy(dx: cell.minX, dy: cell.minY)
-        guard let artwork = atlas.cropping(to: crop) else { return nil }
-        return NSImage(
-            cgImage: artwork,
-            size: NSSize(width: crop.width / 2, height: crop.height / 2)
-        )
+
+        let rects = frameRects()
+        guard rects.indices.contains(frameIndex) else { return nil }
+        let image: NSImage? = autoreleasepool {
+            guard let url = resourceURL(named: style.atlasResourceName),
+                  let atlas = StandaloneBitmap.decodeUncachedImage(at: url) else {
+                return nil
+            }
+            let cell = rects[frameIndex]
+            let crop = previewRect.offsetBy(dx: cell.minX, dy: cell.minY)
+            guard let artwork = StandaloneBitmap.croppedCopy(of: atlas, to: crop) else {
+                return nil
+            }
+            return NSImage(
+                cgImage: artwork,
+                size: NSSize(width: crop.width / 2, height: crop.height / 2)
+            )
+        }
+        if frameIndex == 0, let image {
+            previewCacheLock.lock()
+            cachedPreviews[style] = image
+            previewCacheLock.unlock()
+        }
+        return image
+    }
+
+    static func clearPreviewCache() {
+        previewCacheLock.lock()
+        cachedPreviews.removeAll()
+        previewCacheLock.unlock()
     }
 
     /// Synchronized folder groups copy resources flat into the bundle, so the

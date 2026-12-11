@@ -15,6 +15,7 @@ final class AIUsageMonitor: ObservableObject {
     private var requestIDs: [AIProvider: UUID] = [:]
     private var inFlight: Set<AIProvider> = []
     private var knownEnabledProviders: Set<AIProvider> = []
+    private var isPopoverVisible = false
     private var circuitBreaker = AIUsageCircuitBreakerPolicy()
     private let settings = SettingsManager.shared
     private static let log = AppLogger(category: "AIUsageMonitor")
@@ -28,11 +29,23 @@ final class AIUsageMonitor: ObservableObject {
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.reconfigureTimer(fetchStaleProvidersNow: true)
+                guard let self else { return }
+                self.reconfigureTimer(fetchStaleProvidersNow: self.isPopoverVisible)
             }
             .store(in: &cancellables)
 
         reconfigureTimer(fetchStaleProvidersNow: fetchImmediately)
+    }
+
+    func setPopoverVisible(_ isVisible: Bool) {
+        guard isPopoverVisible != isVisible else {
+            if isVisible {
+                refreshIfStale()
+            }
+            return
+        }
+        isPopoverVisible = isVisible
+        reconfigureTimer(fetchStaleProvidersNow: isVisible)
     }
 
     func stop() {
@@ -101,10 +114,17 @@ final class AIUsageMonitor: ObservableObject {
         circuitBreaker.prune(keeping: enabledSet)
         guard !enabled.isEmpty else { return }
 
-        timer = Timer.scheduledTimer(withTimeInterval: AppConfig.aiUsageRefreshInterval, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.refreshEligible(trigger: .timer)
+        if isPopoverVisible {
+            let scheduled = Timer.scheduledTimer(
+                withTimeInterval: AppConfig.aiUsageRefreshInterval,
+                repeats: true
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.refreshEligible(trigger: .timer)
+                }
             }
+            scheduled.tolerance = AppConfig.aiUsageRefreshInterval * 0.1
+            timer = scheduled
         }
         if fetchStaleProvidersNow {
             refreshEligible(trigger: .popoverOpen)

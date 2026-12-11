@@ -8,6 +8,7 @@
 import Foundation
 import AppKit
 import Combine
+import Darwin
 
 // MARK: - App Memory Manager
 
@@ -68,6 +69,7 @@ final class AppMemoryManager: ObservableObject {
 
     // 存储所有 top 进程信息，用于子进程查询
     private var allTopProcesses: [TopProcessInfo] = []
+    private var topProcessByPid: [pid_t: TopProcessInfo] = [:]
 
     private var timer: Timer?
     private var monitorInterval: TimeInterval = AppConfig.appMemoryRefreshInterval
@@ -129,6 +131,20 @@ final class AppMemoryManager: ObservableObject {
         isUpdating = false
         needsAnotherUpdate = false
         needsFreshSample = false
+        allTopProcesses.removeAll(keepingCapacity: false)
+        topProcessByPid.removeAll(keepingCapacity: false)
+        runningApps.removeAll(keepingCapacity: false)
+        pinnedRunningApps.removeAll(keepingCapacity: false)
+        detailedMemory = nil
+        appCount = 0
+        installedOwnerCache.removeAll(keepingCapacity: false)
+        iconCache.removeAll(keepingCapacity: false)
+        let registry = launchdJobRegistry
+        Task.detached(priority: .utility) {
+            await ProcessSampler.shared.clearCache()
+            registry.clearCache()
+            _ = malloc_zone_pressure_relief(nil, 0)
+        }
     }
 
     func updateRunningApps(forceRefresh: Bool = false) async {
@@ -201,6 +217,10 @@ final class AppMemoryManager: ObservableObject {
         runningApps = built.apps
         pinnedRunningApps = built.pinnedMembers
         allTopProcesses = topProcesses
+        topProcessByPid = Dictionary(
+            topProcesses.map { ($0.pid, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
         sampleRevision &+= 1
         appCount = built.apps.count + built.pinnedMembers.count
         detailedMemory = detailedInfo
@@ -416,13 +436,23 @@ final class AppMemoryManager: ObservableObject {
     /// count and close button refer to; excluding it left the list one short of the count.
     /// - Parameter app: The app group
     /// - Returns: Array of TopProcessInfo for the group's members
+    func hasExpandableMembers(for app: AppGroup) -> Bool {
+        guard app.allPids.count > 1 else { return false }
+        var matched = 0
+        for pid in app.allPids where topProcessByPid[pid] != nil {
+            matched += 1
+            if matched > 1 { return true }
+        }
+        return false
+    }
+
     func groupMembers(for app: AppGroup) -> [TopProcessInfo] {
-        let pidSet = Set(app.allPids)
-        let members = allTopProcesses.filter { pidSet.contains($0.pid) }
+        let members = app.allPids.compactMap { topProcessByPid[$0] }
         return ChildProcessDisplayPolicy.orderedMembers(members, ownerPID: app.id)
     }
 
     private var installedOwnerCache: [String: BackgroundOwnerPolicy.Owner?] = [:]
+    private var iconCache: [String: NSImage] = [:]
 }
 
 private extension AppMemoryManager {
@@ -564,10 +594,20 @@ private extension AppMemoryManager {
                 bundleId: resolvedBundleInfo.bundleId ?? guiBundleId
             )
 
+            let iconKey = canonicalBundleInfo.bundlePath
+                ?? canonicalBundleInfo.bundleId
+                ?? guiExecPath
+                ?? "pid:\(pid)"
+            let compactIcon = resolvedCompactIcon(
+                bundlePath: canonicalBundleInfo.bundlePath ?? guiBundlePath,
+                executablePath: canonicalBundleInfo.execPath ?? guiExecPath,
+                cacheKey: iconKey
+            )
+
             return MonitoredAppCandidate(
                 pid: pid,
                 name: app.localizedName ?? processService.getProcessName(for: pid) ?? "Unknown",
-                icon: app.icon ?? defaultAppIcon,
+                icon: compactIcon,
                 bundleIdentifier: canonicalBundleInfo.bundleId,
                 bundlePath: canonicalBundleInfo.bundlePath,
                 execPath: canonicalBundleInfo.execPath,
@@ -575,6 +615,24 @@ private extension AppMemoryManager {
                 activationPolicy: app.activationPolicy
             )
         }
+    }
+
+    func resolvedCompactIcon(
+        bundlePath: String?,
+        executablePath: String?,
+        cacheKey: String
+    ) -> NSImage {
+        if let cached = iconCache[cacheKey] {
+            return cached
+        }
+        let icon = StandaloneBitmap.decodeBundleIcon(
+            bundlePath: bundlePath,
+            executablePath: executablePath,
+            pointSize: NSSize(width: 22, height: 22),
+            scale: 2
+        ) ?? defaultAppIcon
+        iconCache[cacheKey] = icon
+        return icon
     }
 
     func preferredMonitoredCandidate(
@@ -615,156 +673,5 @@ private extension AppMemoryManager {
         let lowerName = name.lowercased()
         let helperKeywords = ["helper", "renderer", "gpu", "plugin", "utility", "extension"]
         return helperKeywords.contains { lowerName.contains($0) }
-    }
-
-}
-
-private struct MonitoredAppCandidate {
-    let pid: pid_t
-    let name: String
-    let icon: NSImage
-    let bundleIdentifier: String?
-    let bundlePath: String?
-    let execPath: String?
-    let bundleInfo: ProcessBundleInfo
-    let activationPolicy: NSApplication.ActivationPolicy
-
-    var groupKey: String {
-        if let bundleId = bundleInfo.bundleId, !bundleId.isEmpty {
-            return "bundle:\(bundleId)"
-        }
-        if let bundlePath = bundleInfo.bundlePath, !bundlePath.isEmpty {
-            return "path:\(bundlePath)"
-        }
-        return "app:\(pid)"
-    }
-}
-
-private struct AppGroupAccumulator {
-    private let candidate: MonitoredAppCandidate
-    private(set) var assignedProcesses: [TopProcessInfo] = []
-    private var pidSet: Set<pid_t>
-    private var terminablePidSet: Set<pid_t>
-
-    init(candidate: MonitoredAppCandidate) {
-        self.candidate = candidate
-        self.pidSet = [candidate.pid]
-        self.terminablePidSet = [candidate.pid]
-    }
-
-    mutating func add(_ process: TopProcessInfo, attributionSource: ProcessAttributionSource) {
-        assignedProcesses.append(process)
-        pidSet.insert(process.pid)
-        if attributionSource.canTerminateWithApp {
-            terminablePidSet.insert(process.pid)
-        }
-    }
-
-    func makeAppGroup() -> AppGroup? {
-        let sortedProcesses = assignedProcesses.sorted { lhs, rhs in
-            if lhs.memoryBytes == rhs.memoryBytes {
-                return lhs.pid < rhs.pid
-            }
-            return (lhs.memoryBytes ?? 0) > (rhs.memoryBytes ?? 0)
-        }
-        let memory = ProcessMemorySummary(sortedProcesses.map(\.memoryBytes))
-
-        let allPids = pidSet.sorted()
-        let terminablePids = terminablePidSet.sorted()
-        return AppGroup(
-            id: candidate.pid,
-            name: candidate.name,
-            icon: candidate.icon,
-            totalMemoryBytes: memory.knownBytes,
-            processCount: allPids.count,
-            allPids: allPids,
-            terminablePids: terminablePids,
-            isTerminable: sortedProcesses.contains { $0.identity.pid == candidate.pid },
-            bundleIdentifier: candidate.bundleIdentifier,
-            bundlePath: candidate.bundlePath,
-            execPath: candidate.execPath,
-            processIdentities: Dictionary(sortedProcesses.map { ($0.pid, $0.identity) }, uniquingKeysWith: { first, _ in first }),
-            unavailableMemoryCount: memory.unavailableCount
-                + (sortedProcesses.contains { $0.pid == candidate.pid } ? 0 : 1)
-        )
-    }
-}
-
-private struct BackgroundProcessAccumulator {
-    private let defaultIcon: NSImage
-    private var processes: [TopProcessInfo] = []
-    private var ownerByPid: [pid_t: BackgroundOwnerPolicy.Owner] = [:]
-
-    init(defaultIcon: NSImage) {
-        self.defaultIcon = defaultIcon
-    }
-
-    mutating func add(_ process: TopProcessInfo, owner: BackgroundOwnerPolicy.Owner?) {
-        processes.append(process)
-        if let owner {
-            ownerByPid[process.pid] = owner
-        }
-    }
-
-    func makeAppGroup() -> AppGroup? {
-        guard !processes.isEmpty else { return nil }
-        let sortedProcesses = processes.sorted { lhs, rhs in
-            if lhs.memoryBytes == rhs.memoryBytes {
-                return lhs.pid < rhs.pid
-            }
-            return (lhs.memoryBytes ?? 0) > (rhs.memoryBytes ?? 0)
-        }
-        let allPids = sortedProcesses.map(\.pid)
-        let memory = ProcessMemorySummary(sortedProcesses.map(\.memoryBytes))
-
-        return AppGroup(
-            id: AppGroup.backgroundGroupId,
-            name: "cleanup.backgroundProcesses".localized,
-            icon: defaultIcon,
-            totalMemoryBytes: memory.knownBytes,
-            processCount: allPids.count,
-            allPids: allPids,
-            terminablePids: [],
-            isTerminable: false,
-            bundleIdentifier: nil,
-            bundlePath: nil,
-            execPath: nil,
-            unavailableMemoryCount: memory.unavailableCount,
-            ownerSections: ownerSections(from: sortedProcesses)
-        )
-    }
-
-    /// One section per owner, then everything nothing installed owns. This stays inside the single
-    /// background row: a section is a label for the processes, not another closable application.
-    private func ownerSections(from processes: [TopProcessInfo]) -> [BackgroundOwnerSection] {
-        var membersByKey: [String: [TopProcessInfo]] = [:]
-        var nameByKey: [String: String] = [:]
-        for process in processes {
-            let owner = ownerByPid[process.pid]
-            let key = owner?.key ?? BackgroundOwnerSection.unownedKey
-            membersByKey[key, default: []].append(process)
-            if let owner {
-                nameByKey[key] = owner.name
-            }
-        }
-        return membersByKey.map { key, members in
-            let memory = ProcessMemorySummary(members.map(\.memoryBytes))
-            return BackgroundOwnerSection(
-                id: key,
-                name: nameByKey[key] ?? "cleanup.backgroundUnowned".localized,
-                totalMemoryBytes: memory.knownBytes,
-                pids: members.map(\.pid),
-                unavailableMemoryCount: memory.unavailableCount
-            )
-        }
-        .sorted { lhs, rhs in
-            if lhs.isUnowned != rhs.isUnowned {
-                return rhs.isUnowned
-            }
-            if lhs.totalMemoryBytes == rhs.totalMemoryBytes {
-                return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
-            }
-            return lhs.totalMemoryBytes > rhs.totalMemoryBytes
-        }
     }
 }

@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import SwiftUI
 
 @MainActor
@@ -28,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
         recordApplicationLaunch()
         DiagnosticReportService.recordEnvironmentBaseline()
         ScreenGeometryProvider.refreshOnMainActor()
@@ -35,6 +37,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupStatusItem()
         setupPopoverController()
         startCoreMonitoring()
+
+        SettingsWindowController.shared.installMenuHook()
+        DispatchQueue.main.async {
+            SettingsWindowController.shared.installMenuHook()
+        }
 
         _ = CleaningModeOverlayController.shared
         observeCleaningMode()
@@ -51,6 +58,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
             UpdateManager.shared.checkOnLaunch()
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag,
+           !SettingsWindowController.shared.isWindowLoaded,
+           popoverController?.isVisible != true,
+           let anchorRect = statusItemScreenRect {
+            popoverController?.toggleFromStatusItem(anchorScreenRect: anchorRect)
+        }
+        return true
     }
 
     func closePanel() {
@@ -99,13 +116,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupPopoverController() {
-        let rootView = PopoverContentView()
-            .environmentObject(monitor)
-            .environmentObject(AIUsageMonitor.shared)
-            .environmentObject(displayControlManager)
+        let monitor = self.monitor
+        let displayControlManager = self.displayControlManager
 
         popoverController = PopoverPanelController(
-            rootView: rootView,
+            makeRootView: {
+                PopoverContentView(initialTab: monitor.activePopoverTab)
+                    .environmentObject(monitor)
+                    .environmentObject(AIUsageMonitor.shared)
+                    .environmentObject(displayControlManager)
+            },
             statusItemWindowProvider: { [weak self] in self?.statusItem?.button?.window },
             additionalStatusItemWindowsProvider: { [weak self] in
                 [self?.statusBarRunnerCoordinator?.statusItemWindow].compactMap { $0 }
@@ -115,17 +135,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             onVisibilityChanged: { [weak self] isVisible in
                 self?.handlePopoverVisibilityChanged(isVisible)
+            },
+            onPanelTeardown: { [weak monitor] in
+                OpticalAssetStore.purge()
+                SVGIconLoader.shared.purge()
+                monitor?.clearPopoverOnlyState()
+                _ = malloc_zone_pressure_relief(nil, 0)
             }
         )
     }
 
     private func handlePopoverVisibilityChanged(_ isVisible: Bool) {
         if isVisible {
-            AIUsageMonitor.shared.refreshIfStale()
+            AIUsageMonitor.shared.setPopoverVisible(true)
             monitor.setPopoverVisible(true)
             displayControlManager.setPanelVisible(true)
-            appMemoryManager.startMonitoring()
         } else {
+            AIUsageMonitor.shared.setPopoverVisible(false)
             monitor.setPopoverVisible(false)
             displayControlManager.setPanelVisible(false)
             appMemoryManager.stopMonitoring()
@@ -267,8 +293,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func handleAppDidBecomeActive() {
+        SettingsWindowController.shared.installMenuHook()
         guard !CleaningModeViewModel.shared.isActive else { return }
         featureRegistry.handleAppDidBecomeActive()
+    }
+
+    @objc private func handleWindowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSWindow, closing === aboutWindow else { return }
+        closing.contentViewController = nil
+        aboutWindow = nil
     }
 
     private func installAppNotifications() {
@@ -277,6 +310,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (NSApplication.didBecomeActiveNotification, #selector(handleAppDidBecomeActive)),
             (NSApplication.didResignActiveNotification, #selector(handleAppDidResignActive)),
             (NSApplication.didChangeScreenParametersNotification, #selector(handleScreenParametersChanged)),
+            (NSWindow.willCloseNotification, #selector(handleWindowWillClose(_:))),
             (.showAbout, #selector(handleShowAbout)),
             (.finderMenuActionFailed, #selector(handleFinderMenuActionFailed(_:))),
             (.finderMenuFilePanelWillPresent, #selector(handleFinderMenuFilePanelWillPresent)),

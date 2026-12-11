@@ -128,6 +128,13 @@ nonisolated final class LaunchdJobRegistry: @unchecked Sendable {
         return cachedSnapshot
     }
 
+    func clearCache() {
+        lock.lock()
+        cachedSnapshot = .empty
+        scannedStamps.removeAll(keepingCapacity: false)
+        lock.unlock()
+    }
+
     private func needsScan() -> Bool {
         guard !scannedStamps.isEmpty else { return true }
         return currentStamps() != scannedStamps

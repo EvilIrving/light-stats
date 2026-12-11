@@ -16,11 +16,14 @@ final class ToastCenter {
 
     private var panel: NSPanel?
     private var dismissTask: Task<Void, Never>?
+    private var showGeneration: UInt64 = 0
 
     private init() {}
 
     func show(message: String, systemImage: String, tint: Color, duration: TimeInterval = 2.0) {
         dismissTask?.cancel()
+        showGeneration &+= 1
+        let token = showGeneration
 
         let hosting = NSHostingView(rootView: ToastView(message: message, systemImage: systemImage, tint: tint))
         hosting.layout()
@@ -44,17 +47,24 @@ final class ToastCenter {
         dismissTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(duration))
             guard !Task.isCancelled else { return }
-            self?.dismiss()
+            self?.dismiss(token: token)
         }
     }
 
-    private func dismiss() {
+    private func dismiss(token: UInt64) {
         guard let win = panel else { return }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.25
             win.animator().alphaValue = 0
-        }, completionHandler: { [weak win] in
-            win?.orderOut(nil)
+        }, completionHandler: { [weak self, weak win] in
+            Task { @MainActor in
+                guard let self, self.showGeneration == token else { return }
+                win?.orderOut(nil)
+                win?.contentView = nil
+                if self.panel === win {
+                    self.panel = nil
+                }
+            }
         })
     }
 

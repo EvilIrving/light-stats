@@ -104,9 +104,13 @@ nonisolated enum AntigravityUsageService: UsageProviding {
     private static func fetchQuota(accessToken: String) async throws -> ProviderUsageSnapshot {
         let summary = try await fetchSummary(accessToken: accessToken)
         let perModel = (try? await fetchPerModel(accessToken: accessToken)) ?? []
-        let scraped = await scrapedWindows()
+        let restWindows = merge(summary.windows, perModel)
+        let hasGeminiWeekly = restWindows.contains {
+            $0.pool == geminiPool && $0.label == "7d"
+        }
+        let scraped = hasGeminiWeekly ? [] : await scrapedWindows()
 
-        let windows = merge(merge(summary.windows, perModel), scraped)
+        let windows = merge(restWindows, scraped)
         guard !windows.isEmpty else { return summary }
         return ProviderUsageSnapshot(provider: id, windows: windows, fetchedAt: Date())
     }
@@ -147,14 +151,14 @@ nonisolated enum AntigravityUsageService: UsageProviding {
 
         let text = try await PTYProbe.capture(
             binary: binary,
-            timeout: 75,
+            timeout: 45,
             config: PTYProbe.Config(
                 arguments: ["-p", "/usage"],
                 winsize: Self.ptyWinsize(rows: 40, columns: 120),
-                initialDelay: 1,
+                initialDelay: 0.25,
                 command: "",
-                pollInterval: 0.3,
-                settleDelay: 0.8,
+                pollInterval: 0.15,
+                settleDelay: 0.15,
                 workDirPrefix: "lightstats-agy-",
                 onOutput: { text, _ in
                     let clean = text.lowercased()

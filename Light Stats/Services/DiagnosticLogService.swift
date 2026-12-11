@@ -102,6 +102,14 @@ actor DiagnosticLogService {
         )
     }
 
+    nonisolated static func shouldRecordSample(
+        category: String,
+        action: String,
+        at date: Date = Date()
+    ) -> Bool {
+        policy.wouldAllowSample(category: category, action: action, at: date)
+    }
+
     nonisolated static func recordSample(
         category: String,
         action: String,

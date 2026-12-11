@@ -17,7 +17,7 @@ import SwiftUI
 final class AppSwitcherController {
 
     private let logger = AppLogger(category: "AppSwitcher")
-    private let window: PreviewOverlayWindow
+    private var window: PreviewOverlayWindow?
     private var hostingView: NSHostingView<AnyView>?
     private var thumbnailService: WindowThumbnailService?
 
@@ -31,18 +31,6 @@ final class AppSwitcherController {
     /// Where the panel ended up, in screen coordinates, or `nil` when it is gone. The event tap uses
     /// it so a click on the panel reaches the panel and a click anywhere else does not reach at all.
     var onFrameChanged: ((CGRect?) -> Void)?
-
-    init() {
-        // The panel takes the mouse now: hovering picks a window and clicking switches to it — the
-        // same thing the system switcher does. The session still ends when ⌘ comes up, and a click
-        // commits through the same path, so the two cannot disagree: the loser of the race finds an
-        // empty session and does nothing.
-        window = PreviewOverlayWindow(contentRect: .zero, acceptsMouse: true)
-        // Pinned to dark on purpose. The panel is a floating HUD whose content is drawn for a dark
-        // backing (white labels, dark cards); letting it follow the system appearance would give a
-        // light glass panel with white text on it in light mode.
-        window.appearance = NSAppearance(named: .darkAqua)
-    }
 
     var isPanelVisible: Bool { isShowing }
 
@@ -63,10 +51,6 @@ final class AppSwitcherController {
                 dismiss()
                 return
             }
-            // Sized to the application being shown, not to the widest one in the list. Reserving room
-            // for the widest app left a panel that was mostly empty whenever the selected app had
-            // fewer windows — the empty rectangle read as a broken panel. The cost is that Tab can
-            // resize the panel, which is what the short frame animation below is for.
             let metrics = AppSwitcherLayout.metrics(
                 windowCount: group.windows.count,
                 appCount: session.groups.count,
@@ -100,32 +84,30 @@ final class AppSwitcherController {
             ))
         }
 
-        rebuildContent(content)
+        let activeWindow = ensureWindow()
+        rebuildContent(content, in: activeWindow)
 
         let wasShowing = isShowing
         if !isShowing {
             generation += 1
-            window.alphaValue = 0
-            window.orderFrontRegardless()
+            activeWindow.alphaValue = 0
+            activeWindow.orderFrontRegardless()
         }
         isShowing = true
-        if wasShowing, window.frame != frame {
-            // Already on screen: the content changed size because another application is selected, so
-            // move there instead of teleporting. Same rule as the Dock preview.
+        if wasShowing, activeWindow.frame != frame {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.12
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                window.animator().setFrame(frame, display: true)
+                activeWindow.animator().setFrame(frame, display: true)
             }
         } else {
-            window.setFrame(frame, display: true)
+            activeWindow.setFrame(frame, display: true)
         }
-        // Accessibility coordinates, because that is what a `CGEvent` carries.
         onFrameChanged?(ScreenGeometryProvider.toAccessibility(frame))
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.08
             context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            window.animator().alphaValue = 1
+            activeWindow.animator().alphaValue = 1
         }
     }
 
@@ -134,16 +116,15 @@ final class AppSwitcherController {
         generation += 1
         isShowing = false
         onFrameChanged?(nil)
+        guard let activeWindow = window else { return }
         let token = generation
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.08
-            window.animator().alphaValue = 0
-        } completionHandler: { [weak self, weak window] in
+            activeWindow.animator().alphaValue = 0
+        } completionHandler: { [weak self] in
             Task { @MainActor in
                 guard let self, self.generation == token else { return }
-                window?.orderOut(nil)
-                self.window.contentView = nil
-                self.hostingView = nil
+                self.releaseWindow()
             }
         }
     }
@@ -152,13 +133,28 @@ final class AppSwitcherController {
         generation += 1
         isShowing = false
         onFrameChanged?(nil)
-        window.alphaValue = 0
-        window.orderOut(nil)
-        window.contentView = nil
-        hostingView = nil
+        releaseWindow()
     }
 
-    private func rebuildContent(_ content: AnyView) {
+    private func ensureWindow() -> PreviewOverlayWindow {
+        if let window { return window }
+        let created = PreviewOverlayWindow(contentRect: .zero, acceptsMouse: true)
+        created.appearance = NSAppearance(named: .darkAqua)
+        window = created
+        return created
+    }
+
+    private func releaseWindow() {
+        hostingView = nil
+        window?.contentView = nil
+        window?.alphaValue = 0
+        window?.orderOut(nil)
+        window = nil
+        AppSwitcherView.clearIconCache()
+        WindowThumbnailView.clearIconCache()
+    }
+
+    private func rebuildContent(_ content: AnyView, in activeWindow: PreviewOverlayWindow) {
         if let hostingView {
             hostingView.rootView = content
             return
@@ -166,10 +162,10 @@ final class AppSwitcherController {
         let hosting = NSHostingView(rootView: content)
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
-        hosting.frame = window.contentLayoutRect
+        hosting.frame = activeWindow.contentLayoutRect
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        window.contentView = hosting
+        activeWindow.contentView = hosting
         hostingView = hosting
     }
 }

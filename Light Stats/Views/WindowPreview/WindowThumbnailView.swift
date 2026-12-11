@@ -88,13 +88,25 @@ struct WindowThumbnailView: View {
         guard let bundleIdentifier else { return nil }
         if let cached = Self.iconCache.object(forKey: bundleIdentifier as NSString) { return cached }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return nil }
-        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        let icon = StandaloneBitmap.decodeBundleIcon(
+            bundlePath: url.path,
+            pointSize: NSSize(width: 40, height: 40),
+            scale: 2
+        ) ?? NSWorkspace.shared.icon(forFile: url.path)
         Self.iconCache.setObject(icon, forKey: bundleIdentifier as NSString)
         return icon
     }
 
     /// 每个 bundle id 只问一次 LaunchServices：一次会话里每张卡片都要图标，每次都去查会把首帧拖住。
-    private static let iconCache = NSCache<NSString, NSImage>()
+    private static let iconCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 24
+        return cache
+    }()
+
+    static func clearIconCache() {
+        iconCache.removeAllObjects()
+    }
 
     private func load() async {
         image = nil

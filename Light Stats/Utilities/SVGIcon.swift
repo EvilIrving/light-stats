@@ -70,19 +70,32 @@ final class SVGIconLoader: @unchecked Sendable {
         }
         lock.unlock()
 
-        guard let url = Self.resolveURL(named: name),
-              let data = try? Data(contentsOf: url),
-              let image = NSImage(data: data) else {
-            return nil
+        let rasterized: NSImage? = autoreleasepool {
+            guard let url = Self.resolveURL(named: name),
+                  let data = try? Data(contentsOf: url),
+                  let vectorImage = NSImage(data: data) else {
+                return nil
+            }
+            let targetSize = NSSize(width: 24, height: 24)
+            return StandaloneBitmap.rasterize(
+                vectorImage,
+                pointSize: targetSize,
+                scale: 2,
+                isTemplate: true
+            )
         }
-        image.isTemplate = true
-        // Prefer a high-res bitmap cache so small UI sizes stay sharp.
-        image.size = NSSize(width: 24, height: 24)
+        guard let image = rasterized else { return nil }
 
         lock.lock()
         cache[name] = image
         lock.unlock()
         return image
+    }
+
+    func purge() {
+        lock.lock()
+        cache.removeAll()
+        lock.unlock()
     }
 
     private static func resolveURL(named name: String) -> URL? {

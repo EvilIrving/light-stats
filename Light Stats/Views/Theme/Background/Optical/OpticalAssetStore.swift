@@ -34,20 +34,20 @@ enum OpticalAssetStore {
         return decoded
     }
 
-    /// Tiled 2x Retina grain sheet (`1024×2048 px` = `512×1024 pt`) so discrete 8 Hz position steps
-    /// stay inside a single plain `CALayer` and render identically in WindowServer and `cacheDisplay`.
+    /// Tiled grain sheet (`512×1024 px` = `512×1024 pt`) so discrete 8 Hz position steps
+    /// stay inside a single plain `CALayer` without allocating an 8.4 MB 2x RGBA buffer.
     static func tiledGrainImage(named name: String) -> CGImage? {
         if let cached = cachedTiledGrain[name] {
             return cached
         }
-        guard let tile = image(named: name),
+        guard let tile = decodeBundledPNG(named: name),
               let colorSpace = tile.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) else {
             return nil
         }
         let tileW = max(tile.width, 1)
         let tileH = max(tile.height, 1)
-        let cols = max(Int(ceil(Double(tiledGrainCanvasPointSize.width * 2) / Double(tileW))), 2)
-        let rows = max(Int(ceil(Double(tiledGrainCanvasPointSize.height * 2) / Double(tileH))), 4)
+        let cols = max(Int(ceil(Double(tiledGrainCanvasPointSize.width) / Double(tileW))), 1)
+        let rows = max(Int(ceil(Double(tiledGrainCanvasPointSize.height) / Double(tileH))), 2)
         let totalW = cols * tileW
         let totalH = rows * tileH
 
@@ -56,7 +56,7 @@ enum OpticalAssetStore {
             width: totalW,
             height: totalH,
             bitsPerComponent: 8,
-            bytesPerRow: 0,
+            bytesPerRow: totalW * 4,
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else {
@@ -75,8 +75,28 @@ enum OpticalAssetStore {
         guard let sheet = context.makeImage() else {
             return tile
         }
+        decodedImages.removeValue(forKey: name)
         cachedTiledGrain[name] = sheet
         return sheet
+    }
+
+    static func retainOnly(spec: OpticalSceneSpec, includeGrain: Bool) {
+        let keepDecoded: Set<String> = [
+            spec.baseAssetName,
+            spec.primaryCaustic.assetName,
+            spec.secondaryCaustic.assetName
+        ]
+        decodedImages = decodedImages.filter { keepDecoded.contains($0.key) }
+        if includeGrain {
+            cachedTiledGrain = cachedTiledGrain.filter { $0.key == spec.grainAssetName }
+        } else {
+            cachedTiledGrain.removeAll()
+        }
+    }
+
+    static func purge() {
+        decodedImages.removeAll()
+        cachedTiledGrain.removeAll()
     }
 
     nonisolated static func resourceURL(named name: String, in bundle: Bundle = .main) -> URL? {
@@ -88,10 +108,6 @@ enum OpticalAssetStore {
         guard let url = resourceURL(named: name, in: bundle) else {
             return nil
         }
-        let options: [CFString: Any] = [kCGImageSourceShouldCache: true]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else {
-            return nil
-        }
-        return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
+        return StandaloneBitmap.decodeStandaloneImage(at: url)
     }
 }

@@ -15,7 +15,6 @@ struct PopoverContentView: View {
     private var settings = SettingsManager.shared.popoverSettingsSlice()
     @ObservedObject private var license = LicenseManager.shared
     @ObservedObject private var panelVisibility = SystemMonitor.shared.visibility
-    @Environment(\.openSettings) private var openSettingsAction
     @State private var hoveredIcon: String?
 
     init(initialTab: Int = 0) {
@@ -164,7 +163,10 @@ struct PopoverContentView: View {
         .appThemed(settings.appTheme)
         .focusable(false)
         .onAppear {
-            SettingsWindowOpener.register { openSettingsAction() }
+            SystemMonitor.shared.setActivePopoverTab(selectedTab)
+        }
+        .onChange(of: selectedTab) { _, newTab in
+            SystemMonitor.shared.setActivePopoverTab(newTab)
         }
         .onReceive(NotificationCenter.default.publisher(for: .popoverSelectTab)) { notification in
             guard let tab = notification.userInfo?["tab"] as? Int else { return }
@@ -229,7 +231,6 @@ struct PopoverContentView: View {
     }
 
     private func openSettings() {
-        SettingsWindowOpener.register { openSettingsAction() }
         SettingsWindowOpener.open()
     }
 

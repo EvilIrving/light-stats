@@ -25,7 +25,7 @@ import SwiftUI
 final class SnapIslandController {
 
     private let logger = AppLogger(category: "SnapIsland")
-    private let panel: SnapIslandWindow
+    private var panel: SnapIslandWindow?
     private let model = SnapIslandViewModel()
     private var hostingView: NSHostingView<SnapIslandView>?
     private var driver = SnapAnimationDriver()
@@ -37,10 +37,6 @@ final class SnapIslandController {
     /// Incremented on every dismissal, so an in-flight hide animation cannot be resumed by a show
     /// that raced it.
     private var generation: UInt64 = 0
-
-    init() {
-        panel = SnapIslandWindow(contentRect: .zero)
-    }
 
     var isShowing: Bool { isVisible }
     var currentState: SnapIslandState { state }
@@ -68,9 +64,12 @@ final class SnapIslandController {
         if !model.layouts.contains(where: { $0.id == model.activeLayoutID }) {
             model.activeLayoutID = model.layouts.first?.id
         }
-        rebuildContent()
-        if isVisible {
-            if model.layouts.isEmpty { dismissImmediately() } else { applyGeometryChange() }
+        guard isVisible else { return }
+        if model.layouts.isEmpty {
+            dismissImmediately()
+        } else {
+            rebuildContent()
+            applyGeometryChange()
         }
     }
 
@@ -101,18 +100,19 @@ final class SnapIslandController {
         model.contentSize = settledSize(for: .open, on: screen)
         model.collapsedSize = settledSize(for: .collapsed, on: screen)
 
-        rebuildContent()
-        panel.setFrame(settledCocoaRect(for: .open, on: screen), display: false)
-        panel.alphaValue = 0
-        panel.orderFrontRegardless()
+        let activePanel = ensurePanel()
+        rebuildContent(in: activePanel)
+        activePanel.setFrame(settledCocoaRect(for: .open, on: screen), display: false)
+        activePanel.alphaValue = 0
+        activePanel.orderFrontRegardless()
 
         isVisible = true
 
         // A single plan carries the fade *and* the growth. Two plans would mean the second cancels
         // the first, and the island would spend its whole life at the alpha the first one left it.
         let plan = SnapAnimationPlan(
-            startFrame: panel.frame,
-            targetFrame: panel.frame,
+            startFrame: activePanel.frame,
+            targetFrame: activePanel.frame,
             startAlpha: 0,
             targetAlpha: 1,
             motion: .show,
@@ -120,7 +120,7 @@ final class SnapIslandController {
             animatesGeometry: false
         )
         driver.run(plan: plan) { [weak self] sample in
-            self?.panel.alphaValue = CGFloat(sample.alpha)
+            self?.panel?.alphaValue = CGFloat(sample.alpha)
         }
 
         DiagnosticLogService.record(category: "windowManagement", action: "islandPresented")
@@ -148,18 +148,17 @@ final class SnapIslandController {
         model.isExpanded = false
         model.reset()
 
-        if !animated {
+        guard animated, let activePanel = panel else {
             driver.cancel()
-            panel.alphaValue = 0
-            panel.orderOut(nil)
+            releasePanel()
             model.openProgress = 0
             return
         }
 
         let plan = SnapAnimationPlan(
-            startFrame: panel.frame,
-            targetFrame: panel.frame,
-            startAlpha: Double(panel.alphaValue),
+            startFrame: activePanel.frame,
+            targetFrame: activePanel.frame,
+            startAlpha: Double(activePanel.alphaValue),
             targetAlpha: 0,
             motion: wasOpen ? .collapse : .hide,
             timing: .islandCollapse,
@@ -167,11 +166,11 @@ final class SnapIslandController {
         )
         let token = generation
         driver.run(plan: plan) { [weak self] sample in
-            self?.panel.alphaValue = CGFloat(sample.alpha)
+            self?.panel?.alphaValue = CGFloat(sample.alpha)
             self?.model.openProgress = startProgress * (1 - min(max(sample.progress, 0), 1))
         } onFinish: { [weak self] in
             guard let self, self.generation == token else { return }
-            self.panel.orderOut(nil)
+            self.releasePanel()
             self.model.openProgress = 0
         }
     }
@@ -181,8 +180,7 @@ final class SnapIslandController {
     func dismissImmediately() {
         generation += 1
         driver.cancel()
-        panel.alphaValue = 0
-        panel.orderOut(nil)
+        releasePanel()
         isVisible = false
         state = .collapsed
         model.isExpanded = false
@@ -246,15 +244,31 @@ final class SnapIslandController {
 
     // MARK: - Private
 
+    private func ensurePanel() -> SnapIslandWindow {
+        if let panel { return panel }
+        let created = SnapIslandWindow(contentRect: .zero)
+        panel = created
+        return created
+    }
+
+    private func releasePanel() {
+        hostingView = nil
+        panel?.contentView = nil
+        panel?.alphaValue = 0
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
     private func expand() {
         guard isVisible, state != .open, let screen else { return }
         transition(to: .open, on: screen)
     }
 
     private func transition(to next: SnapIslandState, on screen: SnapScreenGeometry) {
+        let activePanel = ensurePanel()
         let motion = state.motion(to: next)
         let target = settledCocoaRect(for: .open, on: screen)
-        panel.setFrame(target, display: true)
+        activePanel.setFrame(target, display: true)
         let start = target
         let startProgress = model.openProgress
         let targetProgress = next == .open ? 1.0 : 0.0
@@ -268,7 +282,7 @@ final class SnapIslandController {
         let plan = SnapAnimationPlan(
             startFrame: start,
             targetFrame: target,
-            startAlpha: Double(panel.alphaValue),
+            startAlpha: Double(activePanel.alphaValue),
             targetAlpha: 1,
             motion: motion,
             timing: motion == .collapse ? .islandCollapse : .islandExpand,
@@ -277,7 +291,7 @@ final class SnapIslandController {
 
         driver.run(plan: plan) { [weak self] sample in
             guard let self else { return }
-            self.panel.alphaValue = CGFloat(min(max(sample.alpha, 0), 1))
+            self.panel?.alphaValue = CGFloat(min(max(sample.alpha, 0), 1))
             // Corner radii and the shadow ride the same 0→1 value as the geometry, which is what
             // makes the panel look like one object rather than a rectangle that changes size.
             self.model.openProgress = startProgress + (targetProgress - startProgress) * sample.progress
@@ -301,7 +315,8 @@ final class SnapIslandController {
         settledCocoaRect(for: state, on: screen).size
     }
 
-    private func rebuildContent() {
+    private func rebuildContent(in targetPanel: SnapIslandWindow? = nil) {
+        let activePanel = targetPanel ?? ensurePanel()
         let content = SnapIslandView(
             model: model,
             palette: configuration.islandPalette
@@ -316,10 +331,10 @@ final class SnapIslandController {
         // the panel jump to its final size on the first frame.
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
-        hosting.frame = panel.contentLayoutRect
+        hosting.frame = activePanel.contentLayoutRect
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
-        panel.contentView = hosting
+        activePanel.contentView = hosting
         hostingView = hosting
     }
 }

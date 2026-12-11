@@ -47,11 +47,10 @@ struct AppCardView: View {
             .clipped()
             .zIndex(0)
         }
-        .onAppear {
-            updateGroupMembers()
-        }
         .onChange(of: app.allPids) { _, _ in
-            updateGroupMembers()
+            if isExpanded {
+                updateGroupMembers()
+            }
         }
         .onChange(of: appManager.sampleRevision) { _, _ in
             if isExpanded {
@@ -149,11 +148,15 @@ struct AppCardView: View {
 
     private func toggleExpanded() {
         guard isExpandable else { return }
-        if !isExpanded {
+        let willExpand = !isExpanded
+        if willExpand {
             updateGroupMembers()
         }
         withAnimation(CleanupExpandMotion.animation) {
-            isExpanded.toggle()
+            isExpanded = willExpand
+        }
+        if !willExpand {
+            cachedMembers.removeAll(keepingCapacity: false)
         }
     }
 
@@ -331,7 +334,7 @@ struct AppCardView: View {
     }
 
     private var isExpandable: Bool {
-        cachedMembers.count > 1
+        appManager.hasExpandableMembers(for: app)
     }
 
     private func updateGroupMembers() {

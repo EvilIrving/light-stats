@@ -297,40 +297,44 @@ extension OverviewTabView {
         String(format: "%.1f MB/s", mbs)
     }
 
-    struct CoreInfo {
+    struct CoreInfo: Equatable {
         let index: Int
         let displayIndex: Int
         let usage: Double
         let type: CoreType
     }
 
-    func getSortedCores() -> [CoreInfo] {
-        let usages = monitor.coreUsages
-        let topology = monitor.coreTopology
-        let performanceCount = topology.performanceCores
-        let efficiencyCount = topology.efficiencyCores
+    static func sortedCores(usages: [Double], topology: CoreTopology) -> [CoreInfo] {
+        guard !usages.isEmpty else { return [] }
+        let performanceCount = max(0, topology.performanceCores)
+        let efficiencyCount = max(0, topology.efficiencyCores)
 
         if performanceCount > 0 || efficiencyCount > 0 {
             var result: [CoreInfo] = []
             for index in 0..<min(performanceCount, usages.count) {
-                result.append(CoreInfo(index: index, displayIndex: index, usage: usages[index], type: .performance))
+                result.append(
+                    CoreInfo(index: index, displayIndex: index, usage: usages[index], type: .performance)
+                )
             }
-            for index in 0..<min(efficiencyCount, usages.count - performanceCount) {
+            let remainingCount = max(0, usages.count - performanceCount)
+            for index in 0..<min(efficiencyCount, remainingCount) {
                 let actualIndex = performanceCount + index
-                if actualIndex < usages.count {
-                    result.append(CoreInfo(
-                        index: actualIndex,
-                        displayIndex: index,
-                        usage: usages[actualIndex],
-                        type: .efficiency
-                    ))
-                }
+                result.append(CoreInfo(
+                    index: actualIndex,
+                    displayIndex: index,
+                    usage: usages[actualIndex],
+                    type: .efficiency
+                ))
             }
             return result
         }
         return usages.enumerated().map { index, usage in
             CoreInfo(index: index, displayIndex: index, usage: usage, type: .unknown)
         }
+    }
+
+    func getSortedCores() -> [CoreInfo] {
+        Self.sortedCores(usages: monitor.coreUsages, topology: monitor.coreTopology)
     }
 
     func openAbout() {
