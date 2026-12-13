@@ -74,8 +74,17 @@ struct GeneralDetail: View {
             }
             SettingsSection("settings.general.app".localized) {
                 SettingsGroup {
-                    SettingsRow("settings.launchAtLogin".localized) {
-                        SettingsToggle(isOn: $settings.launchAtLogin)
+                    SettingsRow("settings.launchAtLogin".localized) { SettingsToggle(isOn: $settings.launchAtLogin) }
+                    rowDivider()
+                    SettingsRow("settings.keepAwake".localized, subtitle: "settings.keepAwake.hint".localized) {
+                        SettingsToggle(isOn: $settings.keepAwakeEnabled)
+                    }
+                    if settings.keepAwakeEnabled {
+                        rowDivider()
+                        SettingsRow(
+                            "settings.keepAwake.virtualDisplay".localized,
+                            subtitle: "settings.keepAwake.virtualDisplay.hint".localized
+                        ) { SettingsToggle(isOn: $settings.keepAwakeVirtualDisplayEnabled) }
                     }
                     rowDivider()
                     SettingsRow("settings.language".localized) {
@@ -86,10 +95,7 @@ struct GeneralDetail: View {
                         }
                     }
                     rowDivider()
-                    SettingsRow(
-                        "settings.appLogs".localized,
-                        subtitle: "settings.appLogs.hint".localized
-                    ) {
+                    SettingsRow("settings.appLogs".localized, subtitle: "settings.appLogs.hint".localized) {
                         Button("settings.diagnosticReport.export".localized, action: exportDiagnosticReport)
                             .controlSize(.regular)
                     }
@@ -121,10 +127,7 @@ struct GeneralDetail: View {
     ) -> some View {
         // 行级片段（不含 SettingsGroup 包裹），由 themeConfigurationControls 合并进同一张卡片。
         rowDivider()
-        SettingsRow(
-            "settings.theme.film.grain".localized,
-            subtitle: "settings.theme.film.grain.hint".localized
-        ) {
+        SettingsRow("settings.theme.film.grain".localized, subtitle: "settings.theme.film.grain.hint".localized) {
             SettingsToggle(isOn: grainEnabled)
         }
         rowDivider()

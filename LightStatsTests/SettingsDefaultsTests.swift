@@ -132,7 +132,33 @@ final class SettingsDefaultsTests: XCTestCase {
     }
 
     func testKeepAwakeDefaultsOff() {
-        XCTAssertFalse(freshSettings().keepAwakeEnabled)
+        let settings = freshSettings()
+        XCTAssertFalse(settings.keepAwakeEnabled)
+        XCTAssertFalse(settings.keepAwakeVirtualDisplayEnabled)
+    }
+
+    func testTurningOffKeepAwakeDisablesVirtualDisplay() {
+        let settings = freshSettings()
+        settings.keepAwakeEnabled = true
+        settings.keepAwakeVirtualDisplayEnabled = true
+        XCTAssertTrue(settings.keepAwakeVirtualDisplayEnabled)
+
+        settings.keepAwakeEnabled = false
+        XCTAssertFalse(settings.keepAwakeVirtualDisplayEnabled)
+
+        settings.keepAwakeEnabled = true
+        settings.keepAwakeVirtualDisplayEnabled = true
+        settings.toggleKeepAwake()
+        XCTAssertFalse(settings.keepAwakeEnabled)
+        XCTAssertFalse(settings.keepAwakeVirtualDisplayEnabled)
+    }
+
+    func testKeepAwakeVirtualDisplayBootsOffWhenKeepAwakeIsOff() {
+        cleanDefaults.set(false, forKey: "settings.keepAwakeEnabled")
+        cleanDefaults.set(true, forKey: "settings.keepAwakeVirtualDisplayEnabled")
+        let settings = freshSettings()
+        XCTAssertFalse(settings.keepAwakeEnabled)
+        XCTAssertFalse(settings.keepAwakeVirtualDisplayEnabled)
     }
 
     func testFindMouseDefaultsOffWithLeftControlTrigger() {

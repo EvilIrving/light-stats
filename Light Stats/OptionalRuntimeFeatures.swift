@@ -315,6 +315,8 @@ final class KeepAwakeFeature: RuntimeFeature {
     }
 
     private func sync() {
+        KeepAwakeService.shared.usesClamshellDisplay =
+            settings.keepAwakeEnabled && settings.keepAwakeVirtualDisplayEnabled
         if settings.keepAwakeEnabled {
             KeepAwakeService.shared.start()
         } else {
@@ -325,11 +327,13 @@ final class KeepAwakeFeature: RuntimeFeature {
     private func observePreferencesIfNeeded() {
         guard !isObserving else { return }
         isObserving = true
-        settings.$keepAwakeEnabled
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.sync() }
-            .store(in: &cancellables)
+        Publishers.Merge(
+            settings.$keepAwakeEnabled.dropFirst(),
+            settings.$keepAwakeVirtualDisplayEnabled.dropFirst()
+        )
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] _ in self?.sync() }
+        .store(in: &cancellables)
     }
 }
 

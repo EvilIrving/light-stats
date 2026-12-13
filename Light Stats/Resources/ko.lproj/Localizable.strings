@@ -430,6 +430,9 @@
 "window.action.center" = "가운데";
 "window.action.restore" = "복원";
 "settings.keepAwake" = "잠자기 방지";
+"settings.keepAwake.hint" = "유휴 상태에서 Mac 화면이 꺼지거나 잠자기로 전환되지 않도록 합니다";
+"settings.keepAwake.virtualDisplay" = "가상 디스플레이";
+"settings.keepAwake.virtualDisplay.hint" = "전원 연결 시 가상 디스플레이를 추가해 덮개를 닫아도 깨어 있게 합니다";
 "display.section" = "디스플레이";
 "display.brightness" = "밝기";
 "display.unsupported" = "지원 안 함";

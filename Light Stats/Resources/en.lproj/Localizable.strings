@@ -428,6 +428,9 @@
 "window.action.center" = "Center";
 "window.action.restore" = "Restore";
 "settings.keepAwake" = "Keep Awake";
+"settings.keepAwake.hint" = "Prevent your Mac from going to sleep while idle";
+"settings.keepAwake.virtualDisplay" = "Virtual Display";
+"settings.keepAwake.virtualDisplay.hint" = "Attach a virtual display on AC power to stay awake with the lid closed";
 "display.section" = "Displays";
 "display.brightness" = "Brightness";
 "display.unsupported" = "Not Supported";

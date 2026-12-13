@@ -22,6 +22,12 @@ final class VirtualDisplaySession {
 
     var isActive: Bool { display != nil }
 
+    /// True when the retained virtual display is still registered with WindowServer.
+    var isOnline: Bool {
+        guard isActive, let displayID else { return false }
+        return Self.onlineDisplayIDs().contains(displayID)
+    }
+
     static var isSupported: Bool {
         NSClassFromString("CGVirtualDisplay") != nil
             && NSClassFromString("CGVirtualDisplayDescriptor") != nil
@@ -45,12 +51,53 @@ final class VirtualDisplaySession {
         guard let created = makeDisplay() else { return false }
         display = created.object
         displayID = created.displayID
+        mirrorToBuiltinIfNeeded()
         return true
     }
 
     func stop() {
         display = nil
         displayID = nil
+    }
+
+    /// Mirrors the virtual display onto the active built-in screen (session-only) so
+    /// no extended desktop space is exposed while the lid is open, preventing stray
+    /// windows or cursor escape. When the lid closes, macOS breaks the mirror and
+    /// promotes the virtual display to keep clamshell mode active.
+    @discardableResult
+    func mirrorToBuiltinIfNeeded() -> Bool {
+        guard let virtualID = displayID else { return false }
+        let builtinID = Self.activeBuiltinDisplayID()
+        let currentMirrorSource = CGDisplayMirrorsDisplay(virtualID)
+        guard Self.shouldMirrorToBuiltin(
+            virtualID: virtualID,
+            builtinID: builtinID,
+            currentMirrorSource: currentMirrorSource
+        ), let builtinID else {
+            return false
+        }
+
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return false }
+        let mirrorResult = CGConfigureDisplayMirrorOfDisplay(config, virtualID, builtinID)
+        guard mirrorResult == .success else {
+            CGCancelDisplayConfiguration(config)
+            return false
+        }
+        return CGCompleteDisplayConfiguration(config, .forSession) == .success
+    }
+
+    nonisolated static func shouldMirrorToBuiltin(
+        virtualID: CGDirectDisplayID,
+        builtinID: CGDirectDisplayID?,
+        currentMirrorSource: CGDirectDisplayID
+    ) -> Bool {
+        guard let builtinID, builtinID != virtualID else { return false }
+        return currentMirrorSource != builtinID
+    }
+
+    static func activeBuiltinDisplayID() -> CGDirectDisplayID? {
+        displayIDs(CGGetActiveDisplayList).first { CGDisplayIsBuiltin($0) != 0 }
     }
 
     // MARK: - Create

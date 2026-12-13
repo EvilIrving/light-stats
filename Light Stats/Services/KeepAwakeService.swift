@@ -23,8 +23,20 @@ final class KeepAwakeService {
 
     private(set) var isRunning = false
 
-    /// Tests flip this off so XCTest does not spawn a system virtual display.
-    var usesClamshellDisplay = true
+    /// Whether Keep Awake may attach a clamshell virtual display when on AC without an external display.
+    var usesClamshellDisplay = false {
+        didSet {
+            guard usesClamshellDisplay != oldValue else { return }
+            guard isRunning else { return }
+            if usesClamshellDisplay {
+                startObserversIfNeeded()
+                syncClamshellDisplay()
+            } else {
+                stopObservers()
+                virtualDisplay.stop()
+            }
+        }
+    }
 
     private var displayAssertionID = IOPMAssertionID(0)
     private var systemAssertionID = IOPMAssertionID(0)
@@ -143,7 +155,13 @@ final class KeepAwakeService {
             )
         )
         if needed {
-            if virtualDisplay.isActive { return }
+            if virtualDisplay.isActive {
+                if virtualDisplay.isOnline {
+                    virtualDisplay.mirrorToBuiltinIfNeeded()
+                    return
+                }
+                virtualDisplay.stop()
+            }
             if virtualDisplay.start() {
                 log.info("keep-awake clamshell display on id=\(virtualDisplay.displayID ?? 0)")
             } else {

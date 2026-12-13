@@ -93,4 +93,42 @@ final class KeepAwakeServiceTests: XCTestCase {
         XCTAssertFalse(KeepAwakeService.isOnACPower(batteryPowerState: kIOPSBatteryPowerValue))
         XCTAssertTrue(KeepAwakeService.isOnACPower(batteryPowerState: kIOPSACPowerValue))
     }
+
+    func testVirtualDisplayMirrorPolicy() {
+        let virtualID: CGDirectDisplayID = 200
+        let builtinID: CGDirectDisplayID = 1
+
+        // Lid open, not yet mirrored -> should mirror to built-in.
+        XCTAssertTrue(
+            VirtualDisplaySession.shouldMirrorToBuiltin(
+                virtualID: virtualID,
+                builtinID: builtinID,
+                currentMirrorSource: kCGNullDirectDisplay
+            )
+        )
+        // Already mirrored to built-in -> no-op.
+        XCTAssertFalse(
+            VirtualDisplaySession.shouldMirrorToBuiltin(
+                virtualID: virtualID,
+                builtinID: builtinID,
+                currentMirrorSource: builtinID
+            )
+        )
+        // Lid closed (no active built-in display) -> do not mirror.
+        XCTAssertFalse(
+            VirtualDisplaySession.shouldMirrorToBuiltin(
+                virtualID: virtualID,
+                builtinID: nil,
+                currentMirrorSource: kCGNullDirectDisplay
+            )
+        )
+        // Defensive: never mirror a display onto itself.
+        XCTAssertFalse(
+            VirtualDisplaySession.shouldMirrorToBuiltin(
+                virtualID: virtualID,
+                builtinID: virtualID,
+                currentMirrorSource: kCGNullDirectDisplay
+            )
+        )
+    }
 }

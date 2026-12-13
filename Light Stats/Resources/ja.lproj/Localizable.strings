@@ -430,6 +430,9 @@
 "window.action.center" = "中央";
 "window.action.restore" = "復元";
 "settings.keepAwake" = "スリープ防止";
+"settings.keepAwake.hint" = "アイドル時のディスプレイ消灯とスリープを防ぎます";
+"settings.keepAwake.virtualDisplay" = "仮想ディスプレイ";
+"settings.keepAwake.virtualDisplay.hint" = "電源接続時に仮想ディスプレイを追加し、クラムシェルでもスリープを防ぎます";
 "display.section" = "ディスプレイ";
 "display.brightness" = "明るさ";
 "display.unsupported" = "非対応";

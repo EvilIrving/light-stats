@@ -340,9 +340,18 @@ final class SettingsManager: ObservableObject, SettingsManaging {
             }
         }
     }
-    /// 保持唤醒：默认关闭（opt-in）。开 → 阻止空闲息屏；插电且无外接屏时挂虚拟屏以支持合盖。
+    /// 保持唤醒：默认关闭（opt-in）。开 → 阻止空闲息屏。
     @Published var keepAwakeEnabled: Bool {
-        didSet { save(keepAwakeEnabled, for: .keepAwakeEnabled) }
+        didSet {
+            save(keepAwakeEnabled, for: .keepAwakeEnabled)
+            if !keepAwakeEnabled, keepAwakeVirtualDisplayEnabled {
+                keepAwakeVirtualDisplayEnabled = false
+            }
+        }
+    }
+    /// 保持唤醒虚拟屏幕：默认关闭（opt-in）。仅在开启「保持唤醒」时可用，插电且无外接屏时挂虚拟屏以支持合盖。
+    @Published var keepAwakeVirtualDisplayEnabled: Bool {
+        didSet { save(keepAwakeVirtualDisplayEnabled, for: .keepAwakeVirtualDisplayEnabled) }
     }
     /// 找到我的鼠标：默认关闭（opt-in，需辅助功能权限）。开 → 双按所选快捷键全屏聚光指针。
     @Published var findMouseEnabled: Bool {
@@ -519,6 +528,7 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         case scrollLines = "settings.scrollLines"
         case scrollIncludeTrackpad = "settings.scrollIncludeTrackpad"
         case keepAwakeEnabled = "settings.keepAwakeEnabled"
+        case keepAwakeVirtualDisplayEnabled = "settings.keepAwakeVirtualDisplayEnabled"
         case findMouseEnabled = "settings.findMouseEnabled"
         case findMouseTriggerKey = "settings.findMouseTriggerKey"
         case presentationCursorStyle = "settings.presentationCursorStyle"
@@ -581,31 +591,22 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         // 主题：默认 noir（展示名「墨夜」）。未知旧键回落到 noir。
         appTheme = AppTheme.resolve(stored: defaults.string(forKey: Key.appTheme.rawValue))
         filmGrainEnabled = defaults.object(forKey: Key.filmGrainEnabled.rawValue) as? Bool ?? true
-        let storedFlow = defaults.object(forKey: Key.filmLightFlow.rawValue) as? Double ?? 0.4
-        filmLightFlow = min(max(storedFlow, 0), 1)
+        filmLightFlow = min(max(defaults.object(forKey: Key.filmLightFlow.rawValue) as? Double ?? 0.4, 0), 1)
         barGrainEnabled = defaults.object(forKey: Key.barGrainEnabled.rawValue) as? Bool ?? true
-        let storedBarFlow = defaults.object(forKey: Key.barLightFlow.rawValue) as? Double ?? 0.4
-        barLightFlow = min(max(storedBarFlow, 0), 1)
+        barLightFlow = min(max(defaults.object(forKey: Key.barLightFlow.rawValue) as? Double ?? 0.4, 0), 1)
         noirGrainEnabled = defaults.object(forKey: Key.noirGrainEnabled.rawValue) as? Bool ?? true
-        let storedNoirFlow = defaults.object(forKey: Key.noirLightFlow.rawValue) as? Double ?? 0.4
-        noirLightFlow = min(max(storedNoirFlow, 0), 1)
+        noirLightFlow = min(max(defaults.object(forKey: Key.noirLightFlow.rawValue) as? Double ?? 0.4, 0), 1)
         // 开机启动：以系统登录项注册状态为唯一真相源。
         launchAtLogin = LaunchAtLoginService.isEnabled
 
         // Other settings
-        let refreshRateStr = defaults.string(forKey: Key.refreshRate.rawValue) ?? RefreshRate.medium.rawValue
-        refreshRate = RefreshRate(rawValue: refreshRateStr) ?? .medium
-
-        let tempUnitStr = defaults.string(forKey: Key.temperatureUnit.rawValue) ?? TemperatureUnit.celsius.rawValue
-        temperatureUnit = TemperatureUnit(rawValue: tempUnitStr) ?? .celsius
-
-        let langStr = defaults.string(forKey: Key.appLanguage.rawValue) ?? AppLanguage.system.rawValue
-        appLanguage = AppLanguage(rawValue: langStr) ?? .system
+        refreshRate = defaults.string(forKey: Key.refreshRate.rawValue).flatMap(RefreshRate.init(rawValue:)) ?? .medium
+        temperatureUnit = defaults.string(forKey: Key.temperatureUnit.rawValue).flatMap(TemperatureUnit.init(rawValue:)) ?? .celsius
+        appLanguage = defaults.string(forKey: Key.appLanguage.rawValue).flatMap(AppLanguage.init(rawValue:)) ?? .system
 
         // 出口探测默认关闭，provider 默认 ip.sb。
         exitNodeDetectionEnabled = defaults.object(forKey: Key.exitNodeDetectionEnabled.rawValue) as? Bool ?? false
-        let providerStr = defaults.string(forKey: Key.exitNodeProvider.rawValue) ?? ExitNodeProvider.ipsb.rawValue
-        exitNodeProvider = ExitNodeProvider(rawValue: providerStr) ?? .ipsb
+        exitNodeProvider = defaults.string(forKey: Key.exitNodeProvider.rawValue).flatMap(ExitNodeProvider.init(rawValue:)) ?? .ipsb
 
         // AI usage monitoring - opt-in, default off. Keyed by provider id.
         enabledAIProviders = Self.migrateAndReadEnabledAIProviders(from: defaults)
@@ -641,8 +642,11 @@ final class SettingsManager: ObservableObject, SettingsManaging {
         let storedScrollLines = defaults.object(forKey: Key.scrollLines.rawValue) as? Int ?? 3
         scrollLines = min(max(storedScrollLines, 1), 10)
         scrollIncludeTrackpad = defaults.object(forKey: Key.scrollIncludeTrackpad.rawValue) as? Bool ?? false
-        // 保持唤醒：默认关闭（opt-in）。
-        keepAwakeEnabled = defaults.object(forKey: Key.keepAwakeEnabled.rawValue) as? Bool ?? false
+        // 保持唤醒：默认关闭（opt-in）；虚拟屏幕仅在保持唤醒开启时生效。
+        let storedKeepAwake = defaults.object(forKey: Key.keepAwakeEnabled.rawValue) as? Bool ?? false
+        keepAwakeEnabled = storedKeepAwake
+        keepAwakeVirtualDisplayEnabled = storedKeepAwake
+            && (defaults.object(forKey: Key.keepAwakeVirtualDisplayEnabled.rawValue) as? Bool ?? false)
         // 找到我的鼠标：默认关闭（opt-in）；触发快捷键默认左 Control。
         findMouseEnabled = defaults.object(forKey: Key.findMouseEnabled.rawValue) as? Bool ?? false
         findMouseTriggerKey = defaults.string(forKey: Key.findMouseTriggerKey.rawValue)
@@ -699,6 +703,7 @@ extension SettingsManager {
             "finderMenuEnabled": String(finderMenuEnabled),
             "scrollReverseEnabled": String(scrollReverseEnabled),
             "keepAwakeEnabled": String(keepAwakeEnabled),
+            "keepAwakeVirtualDisplayEnabled": String(keepAwakeVirtualDisplayEnabled),
             "findMouseEnabled": String(findMouseEnabled),
             "presentationCursorStyle": presentationCursorStyle.rawValue,
             "statusBarRunnerEnabled": String(statusBarRunnerEnabled),

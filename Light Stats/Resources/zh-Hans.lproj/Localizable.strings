@@ -430,6 +430,9 @@
 "window.action.center" = "居中";
 "window.action.restore" = "还原";
 "settings.keepAwake" = "保持唤醒";
+"settings.keepAwake.hint" = "阻止 Mac 在空闲时息屏或进入睡眠";
+"settings.keepAwake.virtualDisplay" = "虚拟屏幕";
+"settings.keepAwake.virtualDisplay.hint" = "插电且无外接显示器时挂载虚拟屏幕以支持合盖不休眠";
 "display.section" = "显示器";
 "display.brightness" = "亮度";
 "display.unsupported" = "不支持";
