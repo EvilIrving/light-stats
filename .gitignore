@@ -71,3 +71,9 @@ script/license-tool/keys/
 .codex/
 .pi/
 .grok/
+
+# 本机 Agent 工具状态与工作记录（不进版本库）
+.opencode/
+.impeccable/
+.windsurf/
+decisions.tsv
