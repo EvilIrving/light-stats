@@ -7,131 +7,121 @@ import AppKit
 import OSLog
 import SwiftUI
 
-/// Owns the ⌘Tab switcher panel.
+/// Owns the full-window grid switcher panel.
 ///
-/// Draws whatever session the service reports and nothing else: the selection model, the key
-/// handling, and the commit all live in `AppSwitcherService` and `AppSwitcherSession`. This class is
-/// the part that has to touch a window, which is exactly the part that cannot be unit tested, so it
-/// is kept as thin as it can be.
+/// Reuses a single `PreviewOverlayWindow`, `NSHostingView`, and `@Observable` `AppSwitcherPanelState`
+/// across sessions so summoning the panel takes sub-millisecond window ordering and swiping across
+/// tiles updates only `selectedIndex` at native ProMotion frame rates.
 @MainActor
 final class AppSwitcherController {
 
-    private let logger = AppLogger(category: "AppSwitcher")
+    private let state = AppSwitcherPanelState()
     private var window: PreviewOverlayWindow?
-    private var hostingView: NSHostingView<AnyView>?
+    private var hostingView: NSHostingView<AppSwitcherGridView>?
     private var thumbnailService: WindowThumbnailService?
 
     private var generation: UInt64 = 0
     private var isShowing = false
+    private var renderedWindowIDs: [String] = []
+    private var renderedScreenFrame: CGRect = .zero
 
-    /// The pointer's half of the interaction: hovering selects, clicking switches. Both go straight
-    /// to the service, which owns the session — the panel never keeps a selection of its own.
-    var onHover: ((AppSwitcherPointerTarget) -> Void)?
-    var onChoose: ((AppSwitcherPointerTarget) -> Void)?
-    /// Where the panel ended up, in screen coordinates, or `nil` when it is gone. The event tap uses
-    /// it so a click on the panel reaches the panel and a click anywhere else does not reach at all.
+    var onHover: ((Int) -> Void)?
+    var onChoose: ((Int) -> Void)?
     var onFrameChanged: ((CGRect?) -> Void)?
+    var onGridColumnsChanged: ((Int) -> Void)?
 
     var isPanelVisible: Bool { isShowing }
 
-    func update(thumbnailService: WindowThumbnailService?, configuration: SnapConfiguration) {
-        self.thumbnailService = configuration.isWindowThumbnailsEnabled ? thumbnailService : nil
+    func update(thumbnailService: WindowThumbnailService?) {
+        self.thumbnailService = thumbnailService
+        state.thumbnailService = thumbnailService
     }
 
-    /// Draws `session`. Called on every Tab, so it must be cheap after the first frame.
     func show(session: AppSwitcherSession, on screen: NSScreen?) {
-        let screen = screen ?? NSScreen.main
-        guard let screen else { return }
-
-        let frame: CGRect
-        let content: AnyView
-        switch session.mode {
-        case .twoLevel:
-            guard let group = session.selectedGroup else {
-                dismiss()
-                return
-            }
-            let metrics = AppSwitcherLayout.metrics(
-                windowCount: group.windows.count,
-                appCount: session.groups.count,
-                available: screen.visibleFrame.size,
-                showsAppRow: session.groups.count > 1
-            )
-            frame = AppSwitcherLayout.panelFrame(size: metrics.panelSize, available: screen.visibleFrame)
-            content = AnyView(AppSwitcherView(
-                session: session,
-                metrics: metrics,
-                thumbnailService: thumbnailService,
-                onHover: { [weak self] target in self?.onHover?(target) },
-                onChoose: { [weak self] target in self?.onChoose?(target) }
-            ))
-        case .grid:
-            guard !session.flatWindows.isEmpty else {
-                dismiss()
-                return
-            }
-            let metrics = AppSwitcherGridLayout.metrics(
-                windowCount: session.flatWindows.count,
-                available: screen.visibleFrame.size
-            )
-            frame = AppSwitcherLayout.panelFrame(size: metrics.panelSize, available: screen.visibleFrame)
-            content = AnyView(AppSwitcherGridView(
-                session: session,
-                metrics: metrics,
-                thumbnailService: thumbnailService,
-                onHover: { [weak self] target in self?.onHover?(target) },
-                onChoose: { [weak self] target in self?.onChoose?(target) }
-            ))
+        guard !session.windows.isEmpty else {
+            dismiss()
+            return
         }
+        let targetScreen = screen ?? NSScreen.main
+        guard let targetScreen else { return }
+
+        let available = targetScreen.visibleFrame
+        let currentIDs = session.windows.map(\.id)
+        let layoutChanged = !isShowing
+            || currentIDs != renderedWindowIDs
+            || available != renderedScreenFrame
+
+        // Fast path during trackpad/keyboard stepping: nothing changed except the highlighted tile.
+        if !layoutChanged {
+            state.selectedIndex = session.selectedIndex
+            return
+        }
+
+        let metrics = AppSwitcherGridLayout.metrics(
+            windowCount: session.windows.count,
+            available: available.size
+        )
+        let frame = AppSwitcherGridLayout.panelFrame(size: metrics.panelSize, available: available)
+
+        state.thumbnailService = thumbnailService
+        state.metrics = metrics
+        state.windows = session.windows
+        state.selectedIndex = session.selectedIndex
+        renderedWindowIDs = currentIDs
+        renderedScreenFrame = available
+        onGridColumnsChanged?(metrics.columns)
 
         let activeWindow = ensureWindow()
-        rebuildContent(content, in: activeWindow)
+        ensureHostingView(in: activeWindow)
 
-        let wasShowing = isShowing
         if !isShowing {
-            generation += 1
+            generation &+= 1
+            isShowing = true
+            activeWindow.setFrame(frame, display: true)
             activeWindow.alphaValue = 0
             activeWindow.orderFrontRegardless()
-        }
-        isShowing = true
-        if wasShowing, activeWindow.frame != frame {
+            onFrameChanged?(ScreenGeometryProvider.toAccessibility(frame))
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.12
+                context.duration = 0.08
                 context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                activeWindow.animator().setFrame(frame, display: true)
+                activeWindow.animator().alphaValue = 1
             }
         } else {
-            activeWindow.setFrame(frame, display: true)
-        }
-        onFrameChanged?(ScreenGeometryProvider.toAccessibility(frame))
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.08
-            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            activeWindow.animator().alphaValue = 1
+            if activeWindow.frame != frame {
+                activeWindow.setFrame(frame, display: true)
+            }
+            onFrameChanged?(ScreenGeometryProvider.toAccessibility(frame))
         }
     }
 
     func dismiss() {
         guard isShowing else { return }
-        generation += 1
+        generation &+= 1
         isShowing = false
+        renderedWindowIDs = []
         onFrameChanged?(nil)
         guard let activeWindow = window else { return }
         let token = generation
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.08
+            context.duration = 0.06
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
             activeWindow.animator().alphaValue = 0
         } completionHandler: { [weak self] in
-            Task { @MainActor in
-                guard let self, self.generation == token else { return }
-                self.releaseWindow()
+            MainActor.assumeIsolated {
+                self?.completeDismissIfCurrent(token: token)
             }
         }
     }
 
+    private func completeDismissIfCurrent(token: UInt64) {
+        guard generation == token else { return }
+        parkWindow()
+    }
+
     func dismissImmediately() {
-        generation += 1
+        generation &+= 1
         isShowing = false
+        renderedWindowIDs = []
         onFrameChanged?(nil)
         releaseWindow()
     }
@@ -144,22 +134,14 @@ final class AppSwitcherController {
         return created
     }
 
-    private func releaseWindow() {
-        hostingView = nil
-        window?.contentView = nil
-        window?.alphaValue = 0
-        window?.orderOut(nil)
-        window = nil
-        AppSwitcherView.clearIconCache()
-        WindowThumbnailView.clearIconCache()
-    }
-
-    private func rebuildContent(_ content: AnyView, in activeWindow: PreviewOverlayWindow) {
-        if let hostingView {
-            hostingView.rootView = content
-            return
-        }
-        let hosting = NSHostingView(rootView: content)
+    private func ensureHostingView(in activeWindow: PreviewOverlayWindow) {
+        guard hostingView == nil else { return }
+        let root = AppSwitcherGridView(
+            state: state,
+            onHover: { [weak self] index in self?.onHover?(index) },
+            onChoose: { [weak self] index in self?.onChoose?(index) }
+        )
+        let hosting = NSHostingView(rootView: root)
         hosting.sizingOptions = []
         hosting.autoresizingMask = [.width, .height]
         hosting.frame = activeWindow.contentLayoutRect
@@ -167,5 +149,25 @@ final class AppSwitcherController {
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
         activeWindow.contentView = hosting
         hostingView = hosting
+    }
+
+    /// Hides the window and drops window-item references while keeping the warm AppKit shell ready
+    /// for an instant next summon.
+    private func parkWindow() {
+        state.windows = []
+        state.selectedIndex = 0
+        window?.alphaValue = 0
+        window?.orderOut(nil)
+    }
+
+    private func releaseWindow() {
+        state.windows = []
+        state.selectedIndex = 0
+        hostingView = nil
+        window?.contentView = nil
+        window?.alphaValue = 0
+        window?.orderOut(nil)
+        window = nil
+        WindowThumbnailView.clearIconCache()
     }
 }

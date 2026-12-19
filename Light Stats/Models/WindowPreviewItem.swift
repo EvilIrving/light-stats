@@ -31,6 +31,8 @@ nonisolated struct WindowPreviewItem: @unchecked Sendable, Identifiable {
     var windowID: CGWindowID?
     /// WindowServer snapshots resolve Accessibility only when the user acts on this window.
     var needsElementResolution: Bool = false
+    /// Global front-to-back WindowServer stacking index across all applications, when known.
+    var zOrderRank: Int?
 
     static func identifier(processID: pid_t, windowID: CGWindowID?, element: AXUIElement) -> String {
         if let windowID {

@@ -28,12 +28,35 @@ nonisolated enum PermissionPane: String, Sendable, CaseIterable {
         URL(string: settingsURLString)
     }
 
-    /// Localized name of the privacy service, for the card's one sentence.
+    /// Localized name of the privacy service, matching Apple's pane title on the running macOS
+    /// release (macOS 27 renamed `Privacy_Accessibility` to "System & App Protection Override").
     var displayNameKey: String {
+        displayNameKey(osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+    }
+
+    func displayNameKey(osMajorVersion: Int) -> String {
         switch self {
-        case .accessibility: return "permission.guide.pane.accessibility"
-        case .screenRecording: return "permission.guide.pane.screenRecording"
+        case .accessibility:
+            return osMajorVersion >= 27
+                ? "permission.guide.pane.accessibility.macos27"
+                : "permission.guide.pane.accessibility"
+        case .screenRecording:
+            return osMajorVersion >= 27
+                ? "permission.guide.pane.screenRecording.macos27"
+                : "permission.guide.pane.screenRecording"
         }
+    }
+
+    static var accessibilityRequiredTitleKey: String {
+        accessibilityRequiredTitleKey(
+            osMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        )
+    }
+
+    static func accessibilityRequiredTitleKey(osMajorVersion: Int) -> String {
+        osMajorVersion >= 27
+            ? "settings.snap.permission.title.macos27"
+            : "settings.snap.permission.title"
     }
 
     /// The System Settings bundle identifier — the reliable way to recognise the app.

@@ -39,6 +39,7 @@ struct SystemSnapshot {
     let hasBatteryHardware: Bool
     let health: HealthScore
     let battery: BatteryInfo
+    let sleepBlockers: [SleepBlocker]
     let diskIO: DiskIOStats
     let proxyConfig: ProxyConfig
     let primaryIP: String?
@@ -122,6 +123,7 @@ private actor MonitorSampler {
     private var cachedFanSpeed: Int?
     private var cachedHasFanHardware = true
     private var cachedBattery: BatteryInfo = .noBattery
+    private var cachedSleepBlockers: [SleepBlocker] = []
     private var cachedProxyConfig: ProxyConfig = .none
     private var cachedPrimaryIP: String?
     private var cachedExitNode: ExitNode?
@@ -234,6 +236,7 @@ private actor MonitorSampler {
             hasBatteryHardware: hasBatteryHardware,
             health: health,
             battery: cachedBattery,
+            sleepBlockers: cachedSleepBlockers,
             diskIO: cachedDiskIO,
             proxyConfig: cachedProxyConfig,
             primaryIP: cachedPrimaryIP,
@@ -268,6 +271,9 @@ private actor MonitorSampler {
         }
         if plan.collectDiskIO {
             cachedDiskIO = diskIOService.sample()
+        }
+        if plan.collectSleepBlockers {
+            cachedSleepBlockers = SleepAssertionService.currentBlockers()
         }
         if plan.collectNetworkDetails {
             cachedProxyConfig = ProxyDetector.shared.currentProxyConfig()
@@ -338,6 +344,7 @@ final class SystemMonitor: ObservableObject {
     private(set) var trends: MetricTrends = .empty
 
     var battery: BatteryInfo = .noBattery
+    var sleepBlockers: [SleepBlocker] = []
     var diskIO: DiskIOStats = .zero
     var proxyConfig: ProxyConfig = .none
     var primaryIP: String?
@@ -445,7 +452,9 @@ final class SystemMonitor: ObservableObject {
     func clearPopoverOnlyState() {
         guard !popoverVisible else { return }
         topCPUProcesses.removeAll(keepingCapacity: false)
+        sleepBlockers.removeAll(keepingCapacity: false)
         trends = .empty
+        hasUnpublishedPanelSnapshot = latestSnapshot != nil
     }
 
     func syncPublishedSnapshotIfNeeded() {
@@ -595,6 +604,7 @@ final class SystemMonitor: ObservableObject {
         hasBatteryHardware = snapshot.hasBatteryHardware
         health = snapshot.health
         battery = snapshot.battery
+        sleepBlockers = snapshot.sleepBlockers
         diskIO = snapshot.diskIO
         proxyConfig = snapshot.proxyConfig
         primaryIP = snapshot.primaryIP

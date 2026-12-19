@@ -32,9 +32,23 @@ final class PermissionPaneTests: XCTestCase {
     }
 
     func testPanesHaveDistinctNamesForTheCardSentence() {
-        let keys = PermissionPane.allCases.map(\.displayNameKey)
-        XCTAssertEqual(Set(keys).count, PermissionPane.allCases.count)
-        XCTAssertFalse(keys.contains(where: \.isEmpty))
+        for major in [26, 27] {
+            let keys = PermissionPane.allCases.map { $0.displayNameKey(osMajorVersion: major) }
+            XCTAssertEqual(Set(keys).count, PermissionPane.allCases.count)
+            XCTAssertFalse(keys.contains(where: \.isEmpty))
+        }
+        XCTAssertEqual(
+            PermissionPane.accessibility.displayNameKey(osMajorVersion: 26),
+            "permission.guide.pane.accessibility"
+        )
+        XCTAssertEqual(
+            PermissionPane.accessibility.displayNameKey(osMajorVersion: 27),
+            "permission.guide.pane.accessibility.macos27"
+        )
+        XCTAssertEqual(
+            PermissionPane.accessibilityRequiredTitleKey(osMajorVersion: 27),
+            "settings.snap.permission.title.macos27"
+        )
     }
 
     func testRawValueRoundTripsSoALaunchArgumentCanNameAPane() {

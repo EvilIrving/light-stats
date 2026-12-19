@@ -93,6 +93,7 @@
 "battery.state.discharging" = "使用电池";
 "battery.state.charged" = "已充满";
 "battery.state.acNotCharging" = "已接电源";
+"battery.keepingAwake" = "阻止休眠";
 
 // MARK: - Health
 "health.title" = "健康分";
@@ -275,7 +276,9 @@
 
 // MARK: - Permission Guide
 "permission.guide.pane.accessibility" = "辅助功能";
+"permission.guide.pane.accessibility.macos27" = "系统与 App 保护覆盖";
 "permission.guide.pane.screenRecording" = "屏幕录制";
+"permission.guide.pane.screenRecording.macos27" = "录屏与系统录音";
 "permission.guide.instruction.above" = "把 %@ 拖到上面的列表里，即可允许%@";
 "permission.guide.instruction.below" = "把 %@ 拖到下面的列表里，即可允许%@";
 "permission.guide.instruction.beside" = "把 %@ 拖到右侧的列表里，即可允许%@";
@@ -539,6 +542,7 @@
 // MARK: - Window management (permission)
 
 "settings.snap.permission.title" = "需要辅助功能权限";
+"settings.snap.permission.title.macos27" = "需要「系统与 App 保护覆盖」权限";
 "settings.snap.permission.message" = "移动其他 App 的窗口需要辅助功能权限。授权后快捷键、拖拽吸附和悬浮岛都会开始生效。";
 
 // MARK: - Window management (visibility)
@@ -558,17 +562,13 @@
 // MARK: - Window previews
 
 "settings.snap.previews" = "窗口预览";
-"settings.snap.thumbnails" = "窗口缩略图";
-"settings.snap.thumbnails.hint" = "显示每个窗口的画面。需要屏幕录制权限；未授权时预览显示标题和图标。";
 "settings.snap.dockPreview" = "Dock 悬停预览";
 "settings.snap.dockPreview.hint" = "鼠标停在 Dock 图标上，显示该 App 的窗口。";
 "settings.snap.commandTab" = "Cmd-Tab Plus";
-"settings.snap.commandTab.hint" = "用窗口级切换器替换系统切换器。";
+"settings.snap.commandTab.hint" = "用全窗口网格切换器替换系统切换器。";
 "settings.snap.commandTab.warning" = "开启期间 ⌘Tab 由 Light Stats 接管，系统切换器不再出现。关闭后立即恢复系统行为。";
-"settings.snap.switcherMode" = "切换器布局";
-"settings.snap.switcherMode.hint" = "先选 App 再选窗口，或所有窗口排成一个网格。";
-"settings.snap.switcherMode.twoLevel" = "App + 窗口";
-"settings.snap.switcherMode.grid" = "网格";
+"settings.snap.trackpadSwitcher" = "触控板切屏";
+"settings.snap.trackpadSwitcher.hint" = "三指放在触控板上停顿后左右滑动，松手切换到选中的窗口。";
 "settings.snap.screenRecording.needed" = "需要屏幕录制权限";
 "settings.snap.screenRecording.denied" = "仅用于在本地生成窗口缩略图，绝不录制、存储或上传屏幕内容。";
 "settings.snap.screenRecording.requiresRestart" = "Light Stats 还没有读到这个权限。重启 Light Stats 即可开始。";
@@ -585,8 +585,6 @@
 "settings.labs.stage.debug" = "调试";
 "settings.labs.stage.beta" = "测试";
 "settings.labs.stage.stable" = "稳定";
-"settings.labs.flag.windowThumbnails" = "窗口缩略图";
-"settings.labs.flag.windowThumbnails.hint" = "在窗口管理中开放本地窗口缩略图捕捉。";
 "settings.labs.flag.commandTabSwitcher" = "Command-Tab 切换器";
 "settings.labs.flag.commandTabSwitcher.hint" = "开放自定义 Command-Tab 应用与窗口切换面板。";
 "settings.labs.flag.dockHoverPreview" = "程序坞悬停预览";

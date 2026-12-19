@@ -35,7 +35,7 @@ final class DockPreviewController {
 
     func update(configuration: SnapConfiguration, thumbnailService: WindowThumbnailService?) {
         self.configuration = configuration
-        self.thumbnailService = configuration.isWindowThumbnailsEnabled ? thumbnailService : nil
+        self.thumbnailService = thumbnailService
     }
 
     // MARK: - Presentation

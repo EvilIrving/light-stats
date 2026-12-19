@@ -41,9 +41,7 @@ actor PerformanceLogService {
     static let shared = PerformanceLogService()
 
     nonisolated static var recordingsDirectoryURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("Light Stats/Performance Recordings", isDirectory: true)
+        AppRuntimeIdentity.applicationSupportDirectory(subpath: "Performance Recordings")
     }
 
     private static let logger = AppLogger(category: "PerformanceRecording", mirrorsToJournal: false)

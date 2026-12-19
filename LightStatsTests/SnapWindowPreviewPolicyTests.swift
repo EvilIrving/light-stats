@@ -14,29 +14,26 @@ import XCTest
 final class SnapWindowPreviewPolicyTests: XCTestCase {
 
     private func configuration(
-        thumbnails: Bool = true,
         dockPreview: Bool = true,
-        commandTab: Bool = true
+        commandTab: Bool = true,
+        trackpadSwitcher: Bool = true
     ) -> SnapConfiguration {
         var configuration = SnapConfiguration.default
-        configuration.isWindowThumbnailsEnabled = thumbnails
         configuration.isDockPreviewEnabled = dockPreview
         configuration.isCommandTabPlusEnabled = commandTab
+        configuration.isTrackpadSwitcherEnabled = trackpadSwitcher
         return configuration
     }
 
-    /// The shipped gate: exactly the two surfaces that are finished are offered.
     func testTheFinishedSurfacesAreAvailable() {
-        XCTAssertTrue(SnapWindowPreviewPolicy.isAvailable(.thumbnails))
         XCTAssertTrue(SnapWindowPreviewPolicy.isAvailable(.commandTab))
+        XCTAssertTrue(SnapWindowPreviewPolicy.isAvailable(.trackpadSwitcher))
         XCTAssertTrue(
             SnapWindowPreviewPolicy.hasAvailableSurface,
             "the settings group is drawn because at least one surface ships"
         )
     }
 
-    /// The Dock hover preview is not finished, so its row is not drawn and its poll never starts —
-    /// even though the stored preference defaults to on.
     func testTheDockHoverPreviewStaysHiddenAndInert() {
         XCTAssertFalse(SnapWindowPreviewPolicy.isAvailable(.dockPreview))
         XCTAssertFalse(
@@ -49,8 +46,6 @@ final class SnapWindowPreviewPolicyTests: XCTestCase {
         )
     }
 
-    /// The ⌘Tab switcher and thumbnails are only gated by the switches now — window management and
-    /// the surface's own preference.
     func testTheShippingSurfacesFollowTheStoredPreferences() {
         XCTAssertTrue(
             SnapWindowPreviewPolicy.isActive(
@@ -62,25 +57,22 @@ final class SnapWindowPreviewPolicyTests: XCTestCase {
                 .commandTab,
                 configuration: configuration(commandTab: false),
                 windowManagementEnabled: true
-            ),
-            "the user's own switch still turns the switcher off"
+            )
         )
         XCTAssertTrue(
             SnapWindowPreviewPolicy.isActive(
-                .thumbnails, configuration: configuration(), windowManagementEnabled: true
+                .trackpadSwitcher, configuration: configuration(), windowManagementEnabled: true
             )
         )
         XCTAssertFalse(
             SnapWindowPreviewPolicy.isActive(
-                .thumbnails,
-                configuration: configuration(thumbnails: false),
+                .trackpadSwitcher,
+                configuration: configuration(trackpadSwitcher: false),
                 windowManagementEnabled: true
             )
         )
     }
 
-    /// An injected availability still overrides the shipped gate in both directions, which is what
-    /// makes the rule testable.
     func testAnInjectedAvailabilityOverridesTheShippedGate() {
         let all = configuration()
         for surface in SnapWindowPreviewPolicy.Surface.allCases {
@@ -90,15 +82,13 @@ final class SnapWindowPreviewPolicyTests: XCTestCase {
                     configuration: all,
                     windowManagementEnabled: true,
                     available: false
-                ),
-                "\(surface.rawValue) must not run when it is reported unavailable"
+                )
             )
         }
         XCTAssertTrue(
             SnapWindowPreviewPolicy.isActive(
                 .dockPreview, configuration: all, windowManagementEnabled: true, available: true
-            ),
-            "the rule itself still allows a surface that is offered"
+            )
         )
     }
 
@@ -106,12 +96,11 @@ final class SnapWindowPreviewPolicyTests: XCTestCase {
         XCTAssertFalse(
             SnapWindowPreviewPolicy.isActive(
                 .commandTab, configuration: configuration(), windowManagementEnabled: false
-            ),
-            "the preview surfaces belong to window management and stop with it"
+            )
         )
         XCTAssertFalse(
             SnapWindowPreviewPolicy.isActive(
-                .thumbnails, configuration: configuration(), windowManagementEnabled: false
+                .trackpadSwitcher, configuration: configuration(), windowManagementEnabled: false
             )
         )
     }

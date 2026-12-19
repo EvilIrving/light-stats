@@ -24,6 +24,13 @@ nonisolated enum BackgroundOwnerPolicy {
     struct Owner: Sendable, Equatable {
         let key: String
         let name: String
+        var bundlePath: String?
+
+        init(key: String, name: String, bundlePath: String? = nil) {
+            self.key = key
+            self.name = name
+            self.bundlePath = bundlePath
+        }
     }
 
     /// Trailing label components that name a job's role rather than a product.

@@ -40,7 +40,11 @@ struct CleanupTabView: View {
                     .padding(.bottom, 6)
 
                 if appManager.runningApps.isEmpty && appManager.pinnedRunningApps.isEmpty {
-                    emptyStateView
+                    if appManager.hasCompletedSampleInSession {
+                        emptyStateView
+                    } else {
+                        Spacer(minLength: 0)
+                    }
                 } else {
                     pinnedGroupSection
                         .padding(.horizontal, 16)
@@ -98,13 +102,9 @@ struct CleanupTabView: View {
         } message: {
             Text("cleanup.forceQuitMessage".localized)
         }
-        .onAppear {
-            appManager.startMonitoring()
-        }
         .onDisappear {
             dragController.cancel()
             dismissForceTerminateAlert()
-            appManager.stopMonitoring()
         }
         .onChange(of: panelVisibility.isVisible) { _, isVisible in
             if !isVisible {
@@ -137,7 +137,11 @@ struct CleanupTabView: View {
                     theme.chromeStyle.usesIlluminatedTreatment ? theme.accent : theme.inkFaint
                 )
             Spacer()
-            Text(String(format: "cleanup.appCount".localized, appManager.totalTerminableAppCount))
+            Text(
+                appManager.hasCompletedSampleInSession
+                    ? String(format: "cleanup.appCount".localized, appManager.totalTerminableAppCount)
+                    : "—"
+            )
                 .font(theme.chromeStyle.compactValueFont)
                 .foregroundStyle(theme.inkSecondary)
         }
@@ -368,10 +372,17 @@ struct CleanupTabView: View {
         }
     }
 
+    private var resolvedMemoryUsed: UInt64 {
+        if appManager.hasCompletedSampleInSession || appManager.totalMemoryUsed > 0 {
+            return appManager.totalMemoryUsed
+        }
+        return SystemMonitor.shared.memoryUsed
+    }
+
     private var memoryHeaderBody: some View {
         VStack(spacing: 10) {
             HStack(alignment: .lastTextBaseline) {
-                Text("\(ByteFormatter.format(appManager.totalMemoryUsed)) / \(ByteFormatter.format(appManager.totalMemory))")
+                Text("\(ByteFormatter.format(resolvedMemoryUsed)) / \(ByteFormatter.format(appManager.totalMemory))")
                     .font(theme.chromeStyle.metricValueFont)
                     .foregroundStyle(theme.inkPrimary)
                 Spacer()
@@ -422,7 +433,7 @@ struct CleanupTabView: View {
 
     private var memoryUsagePercent: Double {
         guard appManager.totalMemory > 0 else { return 0 }
-        return Double(appManager.totalMemoryUsed) / Double(appManager.totalMemory) * 100
+        return Double(resolvedMemoryUsed) / Double(appManager.totalMemory) * 100
     }
 
     private var memoryBarColor: Color {
@@ -446,16 +457,18 @@ struct CleanupTabView: View {
             Spacer()
         }
     }
+}
 
+private extension CleanupTabView {
     // MARK: - Actions
 
-    private func pinAppWithFeedback(_ app: RunningApp) {
+    func pinAppWithFeedback(_ app: RunningApp) {
         withAnimation(layoutAnimation) {
             appManager.pinApp(app)
         }
     }
 
-    private func unpinAppWithFeedback(_ app: RunningApp) {
+    func unpinAppWithFeedback(_ app: RunningApp) {
         withAnimation(layoutAnimation) {
             appManager.unpinApp(app)
             if appManager.pinnedRunningApps.isEmpty {
@@ -464,7 +477,7 @@ struct CleanupTabView: View {
         }
     }
 
-    private func terminateApp(_ app: RunningApp) {
+    func terminateApp(_ app: RunningApp) {
         guard app.isTerminable else { return }
         guard !terminatingApps.contains(app.id) else { return }
 
@@ -483,7 +496,7 @@ struct CleanupTabView: View {
         }
     }
 
-    private func forceTerminateApp(_ app: RunningApp) {
+    func forceTerminateApp(_ app: RunningApp) {
         guard !terminatingApps.contains(app.id) else { return }
         terminatingApps.insert(app.id)
 
@@ -493,7 +506,7 @@ struct CleanupTabView: View {
         }
     }
 
-    private func terminatePinnedBatch() {
+    func terminatePinnedBatch() {
         guard !isPinnedBatchTerminating else { return }
         let plan = CleanupPinnedGroupPolicy.batchTerminationPlan(from: appManager.pinnedRunningApps)
         guard !plan.isEmpty else { return }
@@ -518,9 +531,6 @@ struct CleanupTabView: View {
             }
         }
     }
-}
-
-private extension CleanupTabView {
     func presentForceTerminateAlertIfStillRunning(_ app: RunningApp) {
         guard panelVisibility.isVisible, appManager.isAppAlive(app) else { return }
         appToTerminate = app

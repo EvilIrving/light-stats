@@ -32,17 +32,14 @@ struct PopoverContentView: View {
             HStack(spacing: 0) {
                 HStack(spacing: 2) {
                     TabButton(title: "tab.overview".localized, isSelected: selectedTab == 0, namespace: animation) {
-                        withAnimation(tabSelectionAnimation) {
-                            selectedTab = 0
-                        }
+                        selectTab(0)
                     }
 
                     TabButton(title: "tab.cleanup".localized, isSelected: selectedTab == 1, namespace: animation) {
-                        withAnimation(tabSelectionAnimation) {
-                            selectedTab = 1
-                        }
+                        selectTab(1)
                     }
                 }
+                .animation(tabSelectionAnimation, value: selectedTab)
                 .padding(3)
                 .background(
                     RoundedRectangle(
@@ -129,16 +126,14 @@ struct PopoverContentView: View {
             .padding(.bottom, 6)
 
             // Content Area
-            ZStack {
+            Group {
                 if selectedTab == 0 {
                     OverviewTabView()
-                        .transition(.opacity)
                 } else {
                     CleanupTabView()
-                        .transition(.opacity)
                 }
             }
-            .animation(.easeInOut(duration: 0.16), value: selectedTab)
+            .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
@@ -163,14 +158,14 @@ struct PopoverContentView: View {
         .appThemed(settings.appTheme)
         .focusable(false)
         .onAppear {
-            SystemMonitor.shared.setActivePopoverTab(selectedTab)
+            syncActiveTab(selectedTab)
         }
         .onChange(of: selectedTab) { _, newTab in
-            SystemMonitor.shared.setActivePopoverTab(newTab)
+            syncActiveTab(newTab)
         }
         .onReceive(NotificationCenter.default.publisher(for: .popoverSelectTab)) { notification in
             guard let tab = notification.userInfo?["tab"] as? Int else { return }
-            selectedTab = tab
+            selectTab(tab)
         }
         .overlayPreferenceValue(ToolbarIconBoundsKey.self) { anchors in
             GeometryReader { proxy in
@@ -189,14 +184,19 @@ struct PopoverContentView: View {
 
     // MARK: - Tooltip (root-level overlay, positioned from measured icon anchors)
 
+    private func selectTab(_ tab: Int) {
+        guard selectedTab != tab else { return }
+        selectedTab = tab
+        syncActiveTab(tab)
+    }
+
+    private func syncActiveTab(_ tab: Int) {
+        SystemMonitor.shared.setActivePopoverTab(tab)
+        AppMemoryManager.shared.setActivePopoverTab(tab)
+    }
+
     private var tabSelectionAnimation: Animation {
-        if theme.chromeStyle.usesNeonTreatment {
-            return .easeOut(duration: 0.16)
-        }
-        if theme.chromeStyle.usesNightBarTreatment {
-            return .spring(response: 0.28, dampingFraction: 0.88)
-        }
-        return .spring(response: 0.35, dampingFraction: 0.8)
+        .snappy(duration: 0.15, extraBounce: 0)
     }
 
     /// tooltip 与图标底边的垂直间距——唯一可调常量，水平/垂直定位均由 anchor 实测。

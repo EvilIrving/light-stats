@@ -41,32 +41,55 @@ nonisolated enum WindowPreviewMerge {
         var element: AXUIElement
     }
 
-    /// - Parameter inactiveSpaceWindowIDs: windows the WindowServer places on a Space that is not
-    ///   showing. The list comes from `PrivateWindowServerAPI`, because no public API answers it and
-    ///   `isOnScreen` cannot stand in for it — measured on macOS 26, a window on another desktop
-    ///   reports `false` and is unreachable from the active Space until the Space changes.
+    /// - Parameters:
+    ///   - inactiveSpaceWindowIDs: windows mapped onto Spaces that are not currently showing.
+    ///   - knownTabTitles: when provided by Accessibility (`AXTabButton` inspection), an off-screen
+    ///     window sharing an active window's rectangle is admitted as a hidden tab only if its title
+    ///     matches an actual tab button — preventing closed/cached windows at the app's default frame
+    ///     from appearing as phantom tabs. When `nil`, falls back to rectangle matching alone.
     static func items(
         accessibility: [WindowPreviewItem],
         serverWindows: [WindowServerInventory.Entry],
         inactiveSpaceWindowIDs: Set<CGWindowID>,
-        application: Application
+        application: Application,
+        knownTabTitles: [String]? = nil
     ) -> [WindowPreviewItem] {
         let accountedWindowIDs = Set(accessibility.compactMap(\.windowID))
-        let accountedTitles = Set(accessibility.map(\.title))
+        // Only suppress by title when an Accessibility window failed to resolve its CGWindowID;
+        // otherwise two distinct windows with the same title (e.g. two "New Tab" windows across Spaces)
+        // have distinct CGWindowIDs and must both remain switchable.
+        let unresolvedAccessibilityTitles = Set(
+            accessibility.filter { $0.windowID == nil }.map(\.title)
+        )
+        let activeSpaceTitlesWithResolvedID = Set(
+            accessibility.filter { $0.windowID != nil }.map(\.title)
+        )
         let accountedFrames = accessibility.compactMap(\.frame)
 
         var supplements: [WindowPreviewItem] = []
-        var indexByTitle: [String: Int] = [:]
+        var onScreenIndexByTitle: [String: Int] = [:]
 
         for entry in serverWindows {
             guard let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else {
                 continue
             }
             if accountedWindowIDs.contains(entry.windowID) { continue }
-            if accountedTitles.contains(title) { continue }
-            guard entry.isOnScreen
-                    || isHiddenWindowTab(entry.bounds, siblings: accountedFrames)
-                    || inactiveSpaceWindowIDs.contains(entry.windowID) else {
+            if unresolvedAccessibilityTitles.contains(title) { continue }
+
+            let isOnInactiveSpace = inactiveSpaceWindowIDs.contains(entry.windowID)
+            // Same-Space duplicate render surface of an already-accounted AX window (e.g. Chromium
+            // offscreen helper carrying the active tab's title while neither on screen nor on another Space).
+            if !isOnInactiveSpace && !entry.isOnScreen && activeSpaceTitlesWithResolvedID.contains(title) {
+                continue
+            }
+
+            let matchesHiddenTab = isHiddenWindowTab(
+                entry.bounds,
+                title: title,
+                siblings: accountedFrames,
+                knownTabTitles: knownTabTitles
+            )
+            guard entry.isOnScreen || matchesHiddenTab || isOnInactiveSpace else {
                 continue
             }
 
@@ -78,7 +101,7 @@ nonisolated enum WindowPreviewMerge {
                 ),
                 title: title,
                 isMinimized: false,
-                isOnScreen: entry.isOnScreen,
+                isOnScreen: entry.isOnScreen && !isOnInactiveSpace,
                 frame: entry.bounds,
                 element: application.element,
                 processID: application.processID,
@@ -88,22 +111,24 @@ nonisolated enum WindowPreviewMerge {
                 needsElementResolution: true
             )
 
-            guard let existing = indexByTitle[title] else {
-                indexByTitle[title] = supplements.count
-                supplements.append(item)
-                continue
+            // WeChat/AX-less apps can publish one main window twice on screen with identical titles
+            // (1042×760 main window + 280×380 auxiliary twin). Deduplicate same-title on-screen
+            // supplements only when Accessibility reported no windows for that title, while never
+            // collapsing distinct windows that live on separate Spaces.
+            if !isOnInactiveSpace {
+                if activeSpaceTitlesWithResolvedID.contains(title) {
+                    continue
+                }
+                if let existing = onScreenIndexByTitle[title] {
+                    if area(supplements[existing].frame) >= area(item.frame) { continue }
+                    supplements[existing] = item
+                    continue
+                }
+                onScreenIndexByTitle[title] = supplements.count
             }
-            // Two WindowServer windows can carry the same title and only one of them is the window
-            // the user means: WeChat publishes its main window twice — 1042×760 and 280×380 — with
-            // nothing in the WindowServer list to say which is which. The larger one is the window.
-            if area(supplements[existing].frame) >= area(item.frame) { continue }
-            supplements[existing] = item
+            supplements.append(item)
         }
 
-        // One card per window. An application can report the same window twice — Accessibility may
-        // publish a window and the sheet drawn inside it as two elements that resolve to one
-        // WindowServer window — and a list with a repeated identity is the duplicate card a user
-        // reads as a bug.
         var seen = Set<String>()
         return (accessibility + supplements).filter { seen.insert($0.id).inserted }
     }
@@ -131,11 +156,20 @@ nonisolated enum WindowPreviewMerge {
     /// `io.iina.user-script` — the plugin preference pages), leaves them ordered out for the life of
     /// the process, and never names them to Accessibility, so a freshly opened IINA offered a Dock
     /// preview of three windows for the one it had.
-    private static func isHiddenWindowTab(_ bounds: CGRect, siblings: [CGRect]) -> Bool {
-        siblings.contains { candidate in
+    private static func isHiddenWindowTab(
+        _ bounds: CGRect,
+        title: String,
+        siblings: [CGRect],
+        knownTabTitles: [String]?
+    ) -> Bool {
+        let sharesSiblingFrame = siblings.contains { candidate in
             abs(candidate.minX - bounds.minX) <= 1 && abs(candidate.minY - bounds.minY) <= 1
                 && abs(candidate.width - bounds.width) <= 1 && abs(candidate.height - bounds.height) <= 1
         }
+        guard sharesSiblingFrame else { return false }
+        guard let knownTabTitles else { return true }
+        guard !knownTabTitles.isEmpty else { return false }
+        return WindowPreviewMatchPolicy.tabIndex(windowTitle: title, tabTitles: knownTabTitles) != nil
     }
 
     private static func area(_ rect: CGRect?) -> CGFloat {

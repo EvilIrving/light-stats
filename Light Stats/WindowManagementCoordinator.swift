@@ -29,7 +29,9 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
     let dockPreviewController: DockPreviewController
     let dockClickService: DockClickService
     let appSwitcherService: AppSwitcherControlling
+    let trackpadSwitcherService: TrackpadSwitcherControlling
     let appSwitcherController: AppSwitcherController
+    let focusedWindowObserver = FocusedWindowObserver()
     let windowSnapHotKeyService: WindowSnapHotKeyControlling
     let titlebarGestureService: TitlebarGestureControlling
 
@@ -54,7 +56,9 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
         self.dockHoverMonitor = DockHoverMonitorService()
         self.dockPreviewController = DockPreviewController()
         self.dockClickService = DockClickService()
-        self.appSwitcherService = AppSwitcherService()
+        let switcherService = AppSwitcherService()
+        self.appSwitcherService = switcherService
+        self.trackpadSwitcherService = TrackpadSwitcherService(switcherService: switcherService)
         self.appSwitcherController = AppSwitcherController()
         super.init()
 
@@ -74,6 +78,7 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
             || dockClickService.isRunning
             || dockHoverMonitor.isRunning
             || appSwitcherService.isRunning
+            || trackpadSwitcherService.isRunning
     }
 
     var supportsSuspension: Bool { true }
@@ -108,6 +113,9 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
         guard pid != ProcessInfo.processInfo.processIdentifier else { return }
         lastExternalApplicationPID = pid
         ApplicationActivationTracker.shared.record(processID: pid)
+        if appSwitcherService.isRunning || dockHoverMonitor.isRunning {
+            focusedWindowObserver.observeFrontmostApplication(pid)
+        }
         windowPreviewIndex.invalidate()
     }
 
@@ -127,8 +135,10 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
         windowSnapPreview.dismissImmediately()
         dockHoverMonitor.stop()
         dockPreviewController.dismissImmediately()
+        trackpadSwitcherService.stop()
         appSwitcherService.stop()
         appSwitcherController.dismissImmediately()
+        focusedWindowObserver.stop()
         removeWindowControlsStatusItem()
     }
 

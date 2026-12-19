@@ -45,13 +45,10 @@ struct SnapConfiguration: Hashable, Sendable {
     var islandPalette: SnapIslandMetrics.Palette
     /// Show hover previews above the Dock.
     var isDockPreviewEnabled: Bool
-    /// Replace the system application switcher with a window-level one.
+    /// Replace the system application switcher with the full-window grid switcher.
     var isCommandTabPlusEnabled: Bool
-    /// How that switcher lays its windows out: the system's two-level rail, or one flat grid.
-    var switcherMode: AppSwitcherMode
-    /// Capture window pictures. **This is the switch that needs Screen Recording.** Off means the
-    /// preview surfaces still work, showing titles and icons instead of images.
-    var isWindowThumbnailsEnabled: Bool
+    /// Open and drive the full-window grid switcher by pausing three fingers on the trackpad and swiping.
+    var isTrackpadSwitcherEnabled: Bool
     /// Clicking a running app's Dock icon puts its windows away, and clicking again brings them back.
     ///
     /// On by default: the only click it changes is the one macOS leaves doing nothing (the frontmost
@@ -73,8 +70,7 @@ struct SnapConfiguration: Hashable, Sendable {
         islandPalette: .neutral,
         isDockPreviewEnabled: true,
         isCommandTabPlusEnabled: true,
-        switcherMode: .twoLevel,
-        isWindowThumbnailsEnabled: false,
+        isTrackpadSwitcherEnabled: true,
         isDockClickCollapseEnabled: true
     )
 
@@ -244,7 +240,8 @@ extension SnapConfiguration: Codable {
     private enum CodingKeys: String, CodingKey {
         case edgeOwner, zones, island, showsPreview, exclusions
         case shortcuts, customLayouts, savedPlacements, islandLayoutIDs, islandPalette
-        case isDockPreviewEnabled, isCommandTabPlusEnabled, isWindowThumbnailsEnabled, switcherMode
+        case isDockPreviewEnabled, isCommandTabPlusEnabled
+        case isTrackpadSwitcherEnabled
         case isDockClickCollapseEnabled
         case isShakeToHideEnabled
     }
@@ -268,8 +265,7 @@ extension SnapConfiguration: Codable {
         try container.encode(islandPalette, forKey: .islandPalette)
         try container.encode(isDockPreviewEnabled, forKey: .isDockPreviewEnabled)
         try container.encode(isCommandTabPlusEnabled, forKey: .isCommandTabPlusEnabled)
-        try container.encode(switcherMode, forKey: .switcherMode)
-        try container.encode(isWindowThumbnailsEnabled, forKey: .isWindowThumbnailsEnabled)
+        try container.encode(isTrackpadSwitcherEnabled, forKey: .isTrackpadSwitcherEnabled)
         try container.encode(isDockClickCollapseEnabled, forKey: .isDockClickCollapseEnabled)
     }
 
@@ -289,8 +285,7 @@ extension SnapConfiguration: Codable {
             islandPalette: try container.decodeIfPresent(SnapIslandMetrics.Palette.self, forKey: .islandPalette) ?? .neutral,
             isDockPreviewEnabled: try container.decodeIfPresent(Bool.self, forKey: .isDockPreviewEnabled) ?? true,
             isCommandTabPlusEnabled: try container.decodeIfPresent(Bool.self, forKey: .isCommandTabPlusEnabled) ?? true,
-            switcherMode: try container.decodeIfPresent(AppSwitcherMode.self, forKey: .switcherMode) ?? .twoLevel,
-            isWindowThumbnailsEnabled: try container.decodeIfPresent(Bool.self, forKey: .isWindowThumbnailsEnabled) ?? false,
+            isTrackpadSwitcherEnabled: try container.decodeIfPresent(Bool.self, forKey: .isTrackpadSwitcherEnabled) ?? true,
             isDockClickCollapseEnabled: try container.decodeIfPresent(Bool.self, forKey: .isDockClickCollapseEnabled) ?? true
         )
         pruneDanglingReferences()

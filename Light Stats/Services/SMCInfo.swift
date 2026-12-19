@@ -53,6 +53,7 @@ nonisolated enum SMCInfo {
     /// 温度探测的原因码（写进诊断日志，支持报告据此解释「为什么没有温度」）。
     enum TemperatureReason {
         static let keysRead = "keysRead"
+        static let hidThermalRead = "hidThermalRead"
         static let connectionUnavailable = "connectionUnavailable"
         static let usingCachedValue = "usingCachedValue"
         static let reconnectFailed = "reconnectFailed"
@@ -117,6 +118,13 @@ nonisolated enum SMCInfo {
         // (`_cachedTemperature` / `_cacheTimestamp`) inside the block: NSLock is not reentrant.
         return temperatureLock.withLock {
             guard ensureConnection() else {
+                let hidTemperatures = HIDThermalSensorService.readDieTemperatures()
+                if !hidTemperatures.isEmpty {
+                    return recordWatchedTemperature(
+                        temperatures: hidTemperatures,
+                        reasonCode: TemperatureReason.hidThermalRead
+                    )
+                }
                 let cached = readCachedTemperatureIfValid()
                 let reason = cached == nil
                     ? TemperatureReason.connectionUnavailable
@@ -131,6 +139,13 @@ nonisolated enum SMCInfo {
                 // Possible stale connection (e.g. after sleep); reconnect and retry once.
                 invalidateConnection()
                 guard ensureConnection() else {
+                    let hidTemperatures = HIDThermalSensorService.readDieTemperatures()
+                    if !hidTemperatures.isEmpty {
+                        return recordWatchedTemperature(
+                            temperatures: hidTemperatures,
+                            reasonCode: TemperatureReason.hidThermalRead
+                        )
+                    }
                     let cached = readCachedTemperatureIfValid()
                     let reason = cached == nil
                         ? TemperatureReason.reconnectFailed
@@ -139,6 +154,13 @@ nonisolated enum SMCInfo {
                 }
                 temperatures = readAcceptedTemperatures(keys: cpuTempKeys)
                 guard !temperatures.isEmpty else {
+                    let hidTemperatures = HIDThermalSensorService.readDieTemperatures()
+                    if !hidTemperatures.isEmpty {
+                        return recordWatchedTemperature(
+                            temperatures: hidTemperatures,
+                            reasonCode: TemperatureReason.hidThermalRead
+                        )
+                    }
                     let cached = readCachedTemperatureIfValid()
                     let reason = cached == nil
                         ? TemperatureReason.noValidTemperatureKeys
@@ -158,27 +180,9 @@ nonisolated enum SMCInfo {
                 }
             }
 
-            let avgTemp = temperatures.reduce(0, +) / Double(temperatures.count)
-            let smoothedTemp: Double
-            if let cached = _cachedTemperature {
-                smoothedTemp = avgTemp * 0.7 + cached * 0.3
-            } else {
-                smoothedTemp = avgTemp
-            }
-
-            _cachedTemperature = smoothedTemp
-            _cacheTimestamp = Date()
-            Self.recordProbe(
-                operation: "cpuTemperature",
-                status: .success,
-                reasonCode: TemperatureReason.keysRead,
-                fields: ["acceptedKeyCount": .privateValue(.integer(Int64(temperatures.count)))]
-            )
-            return TemperatureProbe(
-                celsius: smoothedTemp,
-                reasonCode: TemperatureReason.keysRead,
-                acceptedKeyCount: temperatures.count,
-                usedCachedValue: false
+            return recordWatchedTemperature(
+                temperatures: temperatures,
+                reasonCode: TemperatureReason.keysRead
             )
         }
     }
@@ -458,83 +462,6 @@ nonisolated enum SMCInfo {
         }
     }
 
-    nonisolated static func parseTemperatureBuffer(
-        _ ptr: UnsafeRawBufferPointer,
-        count: Int,
-        dataType: UInt32
-    ) -> Double? {
-        guard count >= 2, ptr.count >= count else { return nil }
-        switch dataType {
-        case 0x7370_3738: // "sp78"
-            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
-            return Double(value) / 256.0
-        case 0x7370_3837: // "sp87"
-            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
-            return Double(value) / 128.0
-        case 0x7370_3936: // "sp96"
-            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
-            return Double(value) / 64.0
-        case 0x666C_7420: // "flt "
-            guard count >= 4 else { return nil }
-            var floatValue: Float = 0
-            withUnsafeMutableBytes(of: &floatValue) { dest in
-                for index in 0..<4 {
-                    dest[index] = ptr[index]
-                }
-            }
-            return Double(floatValue)
-        case 0x7569_3820: // "ui8 "
-            return Double(ptr[0])
-        case 0x7569_3136: // "ui16"
-            let value = UInt16(ptr[0]) << 8 | UInt16(ptr[1])
-            return Double(value)
-        default:
-            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
-            return Double(value) / 256.0
-        }
-    }
-
-    /// 根据类型字符串解析温度
-    private static func parseTemperatureValue(bytes: [UInt8], typeStr: String) -> Double? {
-        guard bytes.count >= 2 else { return nil }
-
-        let trimmedType = typeStr.trimmingCharacters(in: .whitespaces)
-
-        switch trimmedType {
-        case "sp78":
-            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
-            return Double(value) / 256.0
-
-        case "sp87":
-            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
-            return Double(value) / 128.0
-
-        case "sp96":
-            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
-            return Double(value) / 64.0
-
-        case "flt":
-            guard bytes.count >= 4 else { return nil }
-            var floatValue: Float = 0
-            withUnsafeMutableBytes(of: &floatValue) { dest in
-                bytes.prefix(4).enumerated().forEach { dest[$0.offset] = $0.element }
-            }
-            return Double(floatValue)
-
-        case "ui8":
-            return Double(bytes[0])
-
-        case "ui16":
-            let value = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
-            return Double(value)
-
-        default:
-            // 默认尝试 sp78
-            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
-            return Double(value) / 256.0
-        }
-    }
-
     // MARK: - Core SMC Read
 
     /// 一次键读取的完整结果：`missing` = 键不存在，`failed` = 键在但读失败。
@@ -630,5 +557,124 @@ nonisolated enum SMCInfo {
                     UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) =
             (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
              0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    }
+}
+
+nonisolated extension SMCInfo {
+
+    static func getSystemPowerWatts() -> Double? {
+        temperatureLock.withLock {
+            guard ensureConnection(),
+                  let watts = readTemperature(key: "PSTR"),
+                  watts.isFinite,
+                  watts > 0.5,
+                  watts < 250.0 else {
+                return nil
+            }
+            return watts
+        }
+    }
+
+    fileprivate static func recordWatchedTemperature(
+        temperatures: [Double],
+        reasonCode: String
+    ) -> TemperatureProbe {
+        guard !temperatures.isEmpty else {
+            let cached = readCachedTemperatureIfValid()
+            let reason = cached == nil
+                ? TemperatureReason.noValidTemperatureKeys
+                : TemperatureReason.usingCachedAfterEmptyRead
+            return unavailableTemperatureProbe(cached: cached, reason: reason)
+        }
+        let avgTemp = temperatures.reduce(0, +) / Double(temperatures.count)
+        let smoothedTemp: Double
+        if let cached = _cachedTemperature {
+            smoothedTemp = avgTemp * 0.7 + cached * 0.3
+        } else {
+            smoothedTemp = avgTemp
+        }
+
+        _cachedTemperature = smoothedTemp
+        _cacheTimestamp = Date()
+        Self.recordProbe(
+            operation: "cpuTemperature",
+            status: .success,
+            reasonCode: reasonCode,
+            fields: ["acceptedKeyCount": .privateValue(.integer(Int64(temperatures.count)))]
+        )
+        return TemperatureProbe(
+            celsius: smoothedTemp,
+            reasonCode: reasonCode,
+            acceptedKeyCount: temperatures.count,
+            usedCachedValue: false
+        )
+    }
+
+    static func parseTemperatureBuffer(
+        _ ptr: UnsafeRawBufferPointer,
+        count: Int,
+        dataType: UInt32
+    ) -> Double? {
+        guard count >= 2, ptr.count >= count else { return nil }
+        switch dataType {
+        case 0x7370_3738:
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 256.0
+        case 0x7370_3837:
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 128.0
+        case 0x7370_3936:
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 64.0
+        case 0x666C_7420:
+            guard count >= 4 else { return nil }
+            var floatValue: Float = 0
+            withUnsafeMutableBytes(of: &floatValue) { dest in
+                for index in 0..<4 {
+                    dest[index] = ptr[index]
+                }
+            }
+            return Double(floatValue)
+        case 0x7569_3820:
+            return Double(ptr[0])
+        case 0x7569_3136:
+            let value = UInt16(ptr[0]) << 8 | UInt16(ptr[1])
+            return Double(value)
+        default:
+            let value = Int16(bitPattern: UInt16(ptr[0]) << 8 | UInt16(ptr[1]))
+            return Double(value) / 256.0
+        }
+    }
+
+    fileprivate static func parseTemperatureValue(bytes: [UInt8], typeStr: String) -> Double? {
+        guard bytes.count >= 2 else { return nil }
+        let trimmedType = typeStr.trimmingCharacters(in: .whitespaces)
+
+        switch trimmedType {
+        case "sp78":
+            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
+            return Double(value) / 256.0
+        case "sp87":
+            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
+            return Double(value) / 128.0
+        case "sp96":
+            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
+            return Double(value) / 64.0
+        case "flt":
+            guard bytes.count >= 4 else { return nil }
+            var floatValue: Float = 0
+            withUnsafeMutableBytes(of: &floatValue) { dest in
+                bytes.prefix(4).enumerated().forEach { dest[$0.offset] = $0.element }
+            }
+            return Double(floatValue)
+        case "ui8":
+            return Double(bytes[0])
+        case "ui16":
+            let value = UInt16(bytes[0]) << 8 | UInt16(bytes[1])
+            return Double(value)
+        default:
+            let value = Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1]))
+            return Double(value) / 256.0
+        }
     }
 }

@@ -3,40 +3,34 @@
 //  Light Stats
 //
 
+import AppKit
 import SwiftUI
 
-/// The window-preview switches: thumbnails, the Dock hover preview, and ⌘Tab.
-///
-/// Three switches rather than one, because they cost different things. The Dock preview and ⌘Tab
-/// work with nothing but Accessibility and degrade to titles and icons without a picture; only the
-/// thumbnail switch asks for Screen Recording, and it says so on the row that would trigger it
-/// rather than surprising the user with a system prompt from an unrelated toggle.
-///
-/// The group is drawn only while `SnapWindowPreviewPolicy.hasAvailableSurface`; a surface that is
-/// still unfinished gets no row at all, and a stored preference cannot start it either.
+/// Settings controls for the 3-finger trackpad hold-and-swipe window switcher, Dock hover preview,
+/// and ⌘Tab replacement.
 struct SnapWindowPreviewSettingsSection: View {
 
     @ObservedObject var settings: SettingsManager
     @ObservedObject private var featureFlags = FeatureFlagStore.shared
 
     @State private var authorization: ScreenRecordingAuthorization = .denied
-    /// Filled in by the notice's button: the guide's flight starts where the user clicked.
     @State private var guideAnchor: CGRect = .zero
-
-    private var showsThumbnails: Bool {
-        featureFlags.isEnabled(.windowThumbnails)
-    }
 
     private var showsDockPreview: Bool {
         featureFlags.isEnabled(.dockHoverPreview)
     }
 
-    private var showsCommandTab: Bool {
+    private var showsSwitcher: Bool {
         featureFlags.isEnabled(.commandTabSwitcher)
     }
 
+    private var isAnyPreviewEnabled: Bool {
+        (showsDockPreview && settings.windowSnap.isDockPreviewEnabled)
+            || (showsSwitcher && (settings.windowSnap.isTrackpadSwitcherEnabled || settings.windowSnap.isCommandTabPlusEnabled))
+    }
+
     var body: some View {
-        if showsThumbnails || showsDockPreview || showsCommandTab {
+        if showsDockPreview || showsSwitcher {
             previews
         }
     }
@@ -45,18 +39,7 @@ struct SnapWindowPreviewSettingsSection: View {
         SettingsSection("settings.snap.previews".localized) {
             VStack(alignment: .leading, spacing: 10) {
                 SettingsGroup {
-                    if showsThumbnails {
-                        SettingsRow(
-                            "settings.snap.thumbnails".localized,
-                            subtitle: "settings.snap.thumbnails.hint".localized
-                        ) {
-                            SettingsToggle(isOn: thumbnailsBinding)
-                        }
-                    }
                     if showsDockPreview {
-                        if showsThumbnails {
-                            rowDivider()
-                        }
                         SettingsRow(
                             "settings.snap.dockPreview".localized,
                             subtitle: "settings.snap.dockPreview.hint".localized
@@ -64,33 +47,31 @@ struct SnapWindowPreviewSettingsSection: View {
                             SettingsToggle(isOn: $settings.windowSnap.isDockPreviewEnabled)
                         }
                     }
-                    if showsCommandTab {
-                        if showsThumbnails || showsDockPreview {
+                    if showsSwitcher {
+                        if showsDockPreview {
                             rowDivider()
                         }
+                        SettingsRow(
+                            "settings.snap.trackpadSwitcher".localized,
+                            subtitle: "settings.snap.trackpadSwitcher.hint".localized
+                        ) {
+                            SettingsToggle(isOn: $settings.windowSnap.isTrackpadSwitcherEnabled)
+                        }
+                        rowDivider()
                         SettingsRow(
                             "settings.snap.commandTab".localized,
                             subtitle: "settings.snap.commandTab.hint".localized
                         ) {
                             SettingsToggle(isOn: $settings.windowSnap.isCommandTabPlusEnabled)
                         }
-                        if settings.windowSnap.isCommandTabPlusEnabled {
-                            rowDivider()
-                            SettingsRow(
-                                "settings.snap.switcherMode".localized,
-                                subtitle: "settings.snap.switcherMode.hint".localized
-                            ) {
-                                switcherModePicker
-                            }
-                        }
                     }
                 }
 
-                if showsThumbnails, settings.windowSnap.isWindowThumbnailsEnabled, authorization != .authorized {
+                if isAnyPreviewEnabled, authorization != .authorized {
                     screenRecordingNotice
                 }
 
-                if showsCommandTab, settings.windowSnap.isCommandTabPlusEnabled {
+                if showsSwitcher, settings.windowSnap.isCommandTabPlusEnabled {
                     Text("settings.snap.commandTab.warning".localized)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
@@ -105,38 +86,7 @@ struct SnapWindowPreviewSettingsSection: View {
         }
     }
 
-    /// Two modes, so a segmented control: the choice is binary and both labels are short.
-    private var switcherModePicker: some View {
-        Picker("", selection: $settings.windowSnap.switcherMode) {
-            ForEach(AppSwitcherMode.allCases) { mode in
-                Text(mode.titleKey.localized).tag(mode)
-            }
-        }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .frame(width: 190)
-        .focusable(false)
-    }
-
-    // MARK: - Thumbnails and the permission
-
-    /// Turning thumbnails on asks for the permission there and then, which is the only moment the
-    /// system prompt is not a surprise.
-    private var thumbnailsBinding: Binding<Bool> {
-        Binding(
-            get: { settings.windowSnap.isWindowThumbnailsEnabled },
-            set: { enabled in
-                var configuration = settings.windowSnap
-                guard configuration.isWindowThumbnailsEnabled != enabled else { return }
-                configuration.isWindowThumbnailsEnabled = enabled
-                settings.windowSnap = configuration
-                guard enabled else { return }
-                ScreenRecordingPermission.markRequested()
-                _ = ScreenRecordingPermission.request()
-                refreshAuthorization()
-            }
-        )
-    }
+    // MARK: - Screen Recording permission notice
 
     private var screenRecordingNotice: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {

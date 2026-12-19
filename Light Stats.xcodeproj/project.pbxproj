@@ -466,6 +466,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = QZZ878S3NS;
+				EXTENSION_DISPLAY_NAME = "Light Stats Finder Menu";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FinderMenuExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -499,7 +500,7 @@
 					"@loader_path/../Frameworks",
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.6;
-				PRODUCT_BUNDLE_IDENTIFIER = "cain.com.light-stats.tests";
+				PRODUCT_BUNDLE_IDENTIFIER = "cain.com.light-stats.dev.tests";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				STRING_CATALOG_GENERATE_SYMBOLS = NO;
@@ -517,11 +518,12 @@
 		48FB5A129531D001F3D4B192 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_ENTITLEMENTS = FinderMenuExtension/FinderMenuExtension.entitlements;
+				CODE_SIGN_ENTITLEMENTS = FinderMenuExtension/FinderMenuExtension.dev.entitlements;
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = YES;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
 				DEVELOPMENT_TEAM = QZZ878S3NS;
+				EXTENSION_DISPLAY_NAME = "Light Stats Dev Finder Menu";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = FinderMenuExtension/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -530,7 +532,7 @@
 				);
 				MACOSX_DEPLOYMENT_TARGET = 14.6;
 				MARKETING_VERSION = 1.0.2;
-				PRODUCT_BUNDLE_IDENTIFIER = "cain.com.light-stats.FinderMenuExtension";
+				PRODUCT_BUNDLE_IDENTIFIER = "cain.com.light-stats.dev.FinderMenuExtension";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = macosx;
 				SKIP_INSTALL = YES;
@@ -667,7 +669,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS = YES;
-				CODE_SIGN_ENTITLEMENTS = "Light Stats/LightStats.entitlements";
+				CODE_SIGN_ENTITLEMENTS = "Light Stats/LightStats.dev.entitlements";
 				"CODE_SIGN_IDENTITY[sdk=macosx*]" = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 2;
@@ -692,7 +694,7 @@
 				);
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Light Stats/Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Light Stats";
+				INFOPLIST_KEY_CFBundleDisplayName = "Light Stats Dev";
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.productivity";
 				INFOPLIST_KEY_LSUIElement = YES;
 				"INFOPLIST_KEY_UIApplicationSceneManifest_Generation[sdk=iphoneos*]" = YES;
@@ -717,7 +719,7 @@
 					"-framework",
 					DisplayServices,
 				);
-				PRODUCT_BUNDLE_IDENTIFIER = "cain.com.light-stats";
+				PRODUCT_BUNDLE_IDENTIFIER = "cain.com.light-stats.dev";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				SDKROOT = auto;

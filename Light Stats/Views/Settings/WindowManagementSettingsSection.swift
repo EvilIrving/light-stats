@@ -95,7 +95,7 @@ struct SnapPermissionNotice: View {
             Image(systemName: "lock.fill")
                 .foregroundStyle(theme.signalWarn)
             VStack(alignment: .leading, spacing: 2) {
-                Text("settings.snap.permission.title".localized)
+                Text(PermissionPane.accessibilityRequiredTitleKey.localized)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(theme.inkPrimary)
                 Text("settings.snap.permission.message".localized)

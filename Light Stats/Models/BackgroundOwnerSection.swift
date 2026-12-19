@@ -18,6 +18,23 @@ nonisolated struct BackgroundOwnerSection: Identifiable, Sendable {
     let totalMemoryBytes: UInt64
     let pids: [pid_t]
     let unavailableMemoryCount: Int
+    var icon: ProcessIconToken
+
+    init(
+        id: String,
+        name: String,
+        totalMemoryBytes: UInt64,
+        pids: [pid_t],
+        unavailableMemoryCount: Int,
+        icon: ProcessIconToken = .systemSymbol(name: "gearshape")
+    ) {
+        self.id = id
+        self.name = name
+        self.totalMemoryBytes = totalMemoryBytes
+        self.pids = pids
+        self.unavailableMemoryCount = unavailableMemoryCount
+        self.icon = icon
+    }
 
     var isUnowned: Bool {
         id == Self.unownedKey

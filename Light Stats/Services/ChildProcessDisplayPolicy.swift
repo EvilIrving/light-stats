@@ -24,6 +24,23 @@ nonisolated enum ChildProcessDisplayPolicy {
         let memoryBytes: UInt64?
         /// True when another member shares this label, so the pid is the only discriminator.
         let showsPID: Bool
+        var icon: ProcessIconToken
+
+        init(
+            pid: pid_t,
+            label: String,
+            detail: String,
+            memoryBytes: UInt64?,
+            showsPID: Bool,
+            icon: ProcessIconToken = .systemSymbol(name: "gearshape")
+        ) {
+            self.pid = pid
+            self.label = label
+            self.detail = detail
+            self.memoryBytes = memoryBytes
+            self.showsPID = showsPID
+            self.icon = icon
+        }
     }
 
     static func entries(for processes: [TopProcessInfo], ownerName: String? = nil) -> [Entry] {
@@ -41,7 +58,11 @@ nonisolated enum ChildProcessDisplayPolicy {
                 label: label,
                 detail: detail(for: process),
                 memoryBytes: process.memoryBytes,
-                showsPID: (occurrences[label] ?? 0) > 1
+                showsPID: (occurrences[label] ?? 0) > 1,
+                icon: ProcessIconCatalog.token(
+                    executableName: executableName(forCommand: process.command),
+                    ownBundlePath: process.bundleInfo.bundlePath
+                )
             )
         }
     }

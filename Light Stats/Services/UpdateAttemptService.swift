@@ -14,9 +14,7 @@ actor UpdateAttemptService {
     }
 
     init(directory: URL? = nil) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        self.directory = directory ?? base.appendingPathComponent("Light Stats/Updates", isDirectory: true)
+        self.directory = directory ?? AppRuntimeIdentity.applicationSupportDirectory(subpath: "Updates")
     }
 
     private var attemptURL: URL { directory.appendingPathComponent("attempt.json") }

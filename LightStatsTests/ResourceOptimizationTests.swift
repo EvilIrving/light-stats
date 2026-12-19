@@ -278,6 +278,7 @@ final class ResourceOptimizationTests: XCTestCase {
         XCTAssertFalse(planAt2s.collectDiskIO, "Laptops use battery for HealthScore power, not DiskIO")
         XCTAssertFalse(planAt2s.collectFan, "Hidden popover without FAN menu item must skip fan SMC reads")
         XCTAssertFalse(planAt2s.includeBatterySystemHealth, "Background ticks must never spawn system_profiler")
+        XCTAssertFalse(planAt2s.collectSleepBlockers, "Background ticks must skip IOPM sleep-assertion snapshots")
         XCTAssertFalse(planAt2s.collectNetworkDetails, "Background ticks must skip SCDynamicStore proxy queries")
         XCTAssertFalse(planAt2s.collectExitNode, "Background ticks must skip Geo-IP network fetches")
         XCTAssertFalse(planAt2s.collectCPUTemperature, "Background SMC temperature is throttled to 6s")
@@ -361,11 +362,13 @@ final class ResourceOptimizationTests: XCTestCase {
             cleanupPlan.includeBatterySystemHealth,
             "Viewing Cleanup must not spawn /usr/sbin/system_profiler"
         )
+        XCTAssertFalse(cleanupPlan.collectSleepBlockers, "Viewing Cleanup must skip IOPM sleep-assertion snapshots")
 
         cleanupInputs.activePopoverTab = 0
         let overviewPlan = MonitorSamplingPlan.resolve(cleanupInputs)
         XCTAssertTrue(overviewPlan.collectTopProcesses)
         XCTAssertTrue(overviewPlan.includeBatterySystemHealth)
+        XCTAssertTrue(overviewPlan.collectSleepBlockers)
         XCTAssertTrue(overviewPlan.collectNetworkDetails)
         XCTAssertTrue(overviewPlan.collectExitNode)
     }
@@ -472,5 +475,19 @@ final class ResourceOptimizationTests: XCTestCase {
             512 * 4,
             "Tiled grain sheet must hold 2.1 MB (512x1024 RGBA8) rather than 8.4 MB (1024x2048)"
         )
+    }
+
+    func testHIDThermalSensorServiceReusesCachedSessionAndRecoversAfterInvalidation() {
+        HIDThermalSensorService.invalidateSession()
+        let firstRead = HIDThermalSensorService.readDieTemperatures()
+        let secondCachedRead = HIDThermalSensorService.readDieTemperatures()
+        HIDThermalSensorService.invalidateSession()
+        let rebuiltRead = HIDThermalSensorService.readDieTemperatures()
+
+        if !firstRead.isEmpty {
+            XCTAssertFalse(secondCachedRead.isEmpty, "Cached IOHID session must return die readings on steady-state polls")
+            XCTAssertFalse(rebuiltRead.isEmpty, "Rebuilt IOHID session must recover after invalidation")
+            XCTAssertTrue(secondCachedRead.allSatisfy { $0 > 5.0 && $0 < 115.0 })
+        }
     }
 }

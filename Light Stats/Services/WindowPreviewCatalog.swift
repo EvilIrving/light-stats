@@ -21,24 +21,35 @@ nonisolated enum WindowPreviewCatalog {
                 && (processID == nil || $0.processIdentifier == processID)
                 && !exclusions.contains($0.bundleIdentifier ?? "")
         }
-        // One WindowServer snapshot for every application: it is a full enumeration of the system
-        // and costs more than all of the Accessibility reads it is joined to.
+        // True front-to-back stacking order on the active Space comes exclusively from
+        // `.optionOnScreenOnly`; `.optionAll` mixes offscreen/cross-Space buffers out of Z-order.
+        let onScreenServer = WindowServerInventory.onScreenWindows().filter(isPreviewable)
+        let zOrderByWindowID = Dictionary(
+            uniqueKeysWithValues: onScreenServer.enumerated().map { ($0.element.windowID, $0.offset) }
+        )
+        let previewableServer = WindowServerInventory.allWindows().filter(isPreviewable)
         let serverWindows = Dictionary(
-            grouping: WindowServerInventory.allWindows().filter(isPreviewable),
+            grouping: previewableServer,
             by: \.processID
         )
-        // One Space query for the whole enumeration, not one per application, and asked once rather
-        // than per window: it is answered by the WindowServer over IPC.
         let inactiveSpaceWindowIDs = PrivateWindowServerAPI.shared.windowIDsOnInactiveSpaces()
         return applications.compactMap { app in
             let entries = serverWindows[app.processIdentifier] ?? []
+            let appElement = AXUIElementCreateApplication(app.processIdentifier)
             let accessibility = WindowListService.windows(
                 forApplication: app.processIdentifier,
                 userExclusions: exclusions,
                 serverWindows: entries,
+                inactiveSpaceWindowIDs: inactiveSpaceWindowIDs,
                 priority: .background
             )
-            let items = WindowPreviewMerge.items(
+            let knownTabs = resolveKnownTabsIfNeeded(
+                accessibility: accessibility,
+                entries: entries,
+                inactiveSpaceWindowIDs: inactiveSpaceWindowIDs,
+                appElement: appElement
+            )
+            let merged = WindowPreviewMerge.items(
                 accessibility: accessibility,
                 serverWindows: entries,
                 inactiveSpaceWindowIDs: inactiveSpaceWindowIDs,
@@ -46,9 +57,15 @@ nonisolated enum WindowPreviewCatalog {
                     processID: app.processIdentifier,
                     appName: app.localizedName ?? "",
                     bundleIdentifier: app.bundleIdentifier,
-                    element: AXUIElementCreateApplication(app.processIdentifier)
-                )
+                    element: appElement
+                ),
+                knownTabTitles: knownTabs
             )
+            let items = merged.map { item -> WindowPreviewItem in
+                var tagged = item
+                tagged.zOrderRank = item.windowID.flatMap { zOrderByWindowID[$0] }
+                return tagged
+            }
             guard !items.isEmpty else { return nil }
             return ApplicationWindowGroup(
                 processID: app.processIdentifier,
@@ -59,11 +76,33 @@ nonisolated enum WindowPreviewCatalog {
         }
     }
 
-    /// The coarsest filter, applied to the WindowServer's own list: a real window of a plausible
-    /// size, at the normal window layer, that is not fully transparent.
     static func isPreviewable(_ entry: WindowServerInventory.Entry) -> Bool {
-        entry.layer == 0 && entry.alpha > 0
-            && entry.bounds.width >= 80 && entry.bounds.height >= 60
-            && !(entry.title?.lowercased().contains("modalwebviewwidget") ?? false)
+        SwitcherWindowPolicy.isPreviewableServerEntry(entry)
+    }
+
+    private static func resolveKnownTabsIfNeeded(
+        accessibility: [WindowPreviewItem],
+        entries: [WindowServerInventory.Entry],
+        inactiveSpaceWindowIDs: Set<CGWindowID>,
+        appElement: AXUIElement
+    ) -> [String] {
+        let frames = accessibility.compactMap(\.frame)
+        guard !frames.isEmpty else { return [] }
+        let accountedIDs = Set(accessibility.compactMap(\.windowID))
+        let hasSameFrameOffscreenCandidate = entries.contains { entry in
+            guard !entry.isOnScreen,
+                  !accountedIDs.contains(entry.windowID),
+                  !inactiveSpaceWindowIDs.contains(entry.windowID),
+                  let title = entry.title?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !title.isEmpty else {
+                return false
+            }
+            return frames.contains { frame in
+                abs(frame.minX - entry.bounds.minX) <= 1 && abs(frame.minY - entry.bounds.minY) <= 1
+                    && abs(frame.width - entry.bounds.width) <= 1 && abs(frame.height - entry.bounds.height) <= 1
+            }
+        }
+        guard hasSameFrameOffscreenCandidate else { return [] }
+        return WindowListService.tabTitles(in: appElement)
     }
 }

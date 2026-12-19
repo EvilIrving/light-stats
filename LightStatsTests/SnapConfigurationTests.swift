@@ -82,19 +82,17 @@ final class SnapConfigurationTests: XCTestCase {
         XCTAssertEqual(decoded.edgeOwner, .system)
     }
 
-    /// The switcher's layout is a stored choice: a build that never wrote it opens in the system's
-    /// two-level shape, and a chosen grid survives the next launch.
-    func testTheSwitcherModeRoundTripsAndDefaultsToTwoLevel() throws {
-        let legacy = try XCTUnwrap(SnapConfiguration(json: #"{"isCommandTabPlusEnabled":true}"#))
-        XCTAssertEqual(
-            legacy.switcherMode,
-            .twoLevel,
-            "an install from before the choice existed keeps the system's shape"
+    /// Trackpad switcher toggle round-trips and defaults to enabled when absent.
+    func testTrackpadSwitcherPreferenceRoundTripsAndDefaultsCleanly() throws {
+        let minimal = try XCTUnwrap(
+            SnapConfiguration(json: #"{"isCommandTabPlusEnabled":true}"#)
         )
+        XCTAssertTrue(minimal.isTrackpadSwitcherEnabled)
+
         var configuration = SnapConfiguration.default
-        configuration.switcherMode = .grid
+        configuration.isTrackpadSwitcherEnabled = false
         let decoded = try XCTUnwrap(SnapConfiguration(json: configuration.json))
-        XCTAssertEqual(decoded.switcherMode, .grid)
+        XCTAssertFalse(decoded.isTrackpadSwitcherEnabled)
     }
 
     func testAnEmptyObjectDecodesToTheDefaults() throws {

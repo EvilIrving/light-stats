@@ -54,10 +54,15 @@ final class AppMemoryManager: ObservableObject {
     @Published var totalMemory: UInt64 = 0
     @Published var appCount: Int = 0
     @Published private(set) var sampleRevision: UInt64 = 0
+    @Published private(set) var hasCompletedSampleInSession = false
 
     // Detailed memory info
     @Published var detailedMemory: MemoryInfo.DetailedInfo?
     @Published var memoryPressure: MemoryPressureLevel = .normal
+
+    private(set) var isPopoverVisible = false
+    private(set) var activePopoverTab = 0
+    var isActivelyPolling: Bool { timer != nil }
 
     var pinnedTotalMemoryBytes: UInt64 {
         CleanupPinnedGroupPolicy.totalMemoryBytes(pinnedMembers: pinnedRunningApps)
@@ -88,6 +93,8 @@ final class AppMemoryManager: ObservableObject {
     /// Installed launchd jobs, for the background processes that carry no application bundle.
     private let launchdJobRegistry: LaunchdJobRegistry
 
+    private let runningApplicationsProvider: (() -> [RunningApplicationSnapshot])?
+
     /// 默认图标（缓存）
     private lazy var defaultAppIcon: NSImage = {
         NSImage(systemSymbolName: "app", accessibilityDescription: nil) ?? NSImage()
@@ -97,14 +104,36 @@ final class AppMemoryManager: ObservableObject {
         NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil) ?? NSImage()
     }()
 
-    private init(processService: ProcessServiceProtocol? = nil) {
+    init(
+        processService: ProcessServiceProtocol? = nil,
+        runningApplicationsProvider: (() -> [RunningApplicationSnapshot])? = nil
+    ) {
         self.processService = processService ?? ProcessService.shared
         self.launchdJobRegistry = LaunchdJobRegistry.shared
+        self.runningApplicationsProvider = runningApplicationsProvider
         totalMemory = ProcessInfo.processInfo.physicalMemory
     }
 
+    func setPopoverVisible(_ visible: Bool, interval: TimeInterval? = nil) {
+        let visibilityChanged = isPopoverVisible != visible
+        isPopoverVisible = visible
+        if let interval {
+            monitorInterval = interval
+        }
+        reconcileMonitoringState(triggerImmediateSample: visible && visibilityChanged)
+    }
+
+    func setActivePopoverTab(_ tab: Int, interval: TimeInterval? = nil) {
+        let tabChanged = activePopoverTab != tab
+        activePopoverTab = tab
+        if let interval {
+            monitorInterval = interval
+        }
+        reconcileMonitoringState(triggerImmediateSample: tab == 1 && tabChanged)
+    }
+
     func startMonitoring(interval: TimeInterval? = nil) {
-        let refreshInterval = interval ?? AppConfig.appMemoryRefreshInterval
+        let refreshInterval = interval ?? monitorInterval
         let shouldRestartTimer = timer == nil || abs(refreshInterval - monitorInterval) > 0.001
 
         if !isMonitoring {
@@ -122,15 +151,14 @@ final class AppMemoryManager: ObservableObject {
     }
 
     func stopMonitoring() {
-        isMonitoring = false
-        timer?.invalidate()
-        timer = nil
-        updateGeneration += 1
-        activeUpdateTask?.cancel()
-        activeUpdateTask = nil
-        isUpdating = false
-        needsAnotherUpdate = false
-        needsFreshSample = false
+        isPopoverVisible = false
+        purgePopoverState()
+    }
+
+    func purgePopoverState() {
+        guard !isPopoverVisible else { return }
+        stopActivePolling(cancelInFlightSample: true)
+        hasCompletedSampleInSession = false
         allTopProcesses.removeAll(keepingCapacity: false)
         topProcessByPid.removeAll(keepingCapacity: false)
         runningApps.removeAll(keepingCapacity: false)
@@ -139,11 +167,46 @@ final class AppMemoryManager: ObservableObject {
         appCount = 0
         installedOwnerCache.removeAll(keepingCapacity: false)
         iconCache.removeAll(keepingCapacity: false)
-        let registry = launchdJobRegistry
+        launchdJobRegistry.clearCache()
         Task.detached(priority: .utility) {
             await ProcessSampler.shared.clearCache()
-            registry.clearCache()
             _ = malloc_zone_pressure_relief(nil, 0)
+        }
+    }
+
+    private func reconcileMonitoringState(triggerImmediateSample: Bool) {
+        guard isPopoverVisible else {
+            stopActivePolling(cancelInFlightSample: true)
+            return
+        }
+        if activePopoverTab == 1 {
+            let wasPolling = isMonitoring && timer != nil
+            if !wasPolling {
+                isMonitoring = true
+                scheduleTimer(interval: monitorInterval)
+            }
+            if !wasPolling || triggerImmediateSample || !hasCompletedSampleInSession {
+                queueUpdate()
+            }
+        } else {
+            stopActivePolling(cancelInFlightSample: false)
+            if !hasCompletedSampleInSession {
+                queueUpdate()
+            }
+        }
+    }
+
+    private func stopActivePolling(cancelInFlightSample: Bool) {
+        isMonitoring = false
+        timer?.invalidate()
+        timer = nil
+        if cancelInFlightSample {
+            updateGeneration += 1
+            activeUpdateTask?.cancel()
+            activeUpdateTask = nil
+            isUpdating = false
+            needsAnotherUpdate = false
+            needsFreshSample = false
         }
     }
 
@@ -194,25 +257,35 @@ final class AppMemoryManager: ObservableObject {
     }
 
     private func updateRunningAppsInternal(forceRefresh: Bool) async {
-        // Step 1: Collect process memory, launchd job table, and detailed memory off MainActor.
         let topProcesses = await processService.getTopMemoryProcesses(count: 0, forceRefresh: forceRefresh)
         guard !Task.isCancelled else { return }
 
+        let guiSnapshots = captureRunningApplicationSnapshots()
+        let cachedIconsBox = UncheckedSendableBox(value: iconCache)
+        let cachedOwnersBox = UncheckedSendableBox(value: installedOwnerCache)
+        let fallbackIconBox = UncheckedSendableBox(value: defaultAppIcon)
         let registry = launchdJobRegistry
-        let (launchdSnapshot, detailedInfo) = await Task.detached(priority: .userInitiated) {
-            (registry.snapshot(), MemoryInfo.getDetailedMemoryInfo())
+
+        let prepared = await Task.detached(priority: .userInitiated) {
+            CleanupAssetPreparer.prepare(
+                guiSnapshots: guiSnapshots,
+                topProcesses: topProcesses,
+                cachedIcons: cachedIconsBox.value,
+                cachedOwners: cachedOwnersBox.value,
+                defaultAppIcon: fallbackIconBox.value,
+                registry: registry
+            )
         }.value
         guard !Task.isCancelled else { return }
 
-        // Step 2: Get running GUI apps for icons and bundle identifiers
-        let workspace = NSWorkspace.shared
-        let guiApps = workspace.runningApplications
-
+        iconCache = prepared.updatedIcons
+        installedOwnerCache = prepared.updatedOwners
         let built = buildAppGroups(
-            guiApps: guiApps,
+            preparedCandidates: prepared.candidates,
             topProcesses: topProcesses,
-            launchdSnapshot: launchdSnapshot
+            labelsByPid: prepared.labelsByPid
         )
+        let detailedInfo = prepared.detailedInfo
 
         runningApps = built.apps
         pinnedRunningApps = built.pinnedMembers
@@ -222,6 +295,7 @@ final class AppMemoryManager: ObservableObject {
             uniquingKeysWith: { first, _ in first }
         )
         sampleRevision &+= 1
+        hasCompletedSampleInSession = true
         appCount = built.apps.count + built.pinnedMembers.count
         detailedMemory = detailedInfo
         totalMemoryUsed = detailedInfo.used
@@ -361,65 +435,6 @@ final class AppMemoryManager: ObservableObject {
         return PinnedBatchResult(requested: plan.count, failedApps: failedApps)
     }
 
-    private func applyPinnedPartition(pinnedKeys: Set<String>) {
-        let split = CleanupPinnedGroupPolicy.repartition(
-            top: runningApps,
-            pinnedMembers: pinnedRunningApps,
-            pinnedKeys: pinnedKeys
-        )
-        runningApps = split.top
-        pinnedRunningApps = split.pinnedMembers
-    }
-
-    private static func makeActiveTermination(_ app: AppGroup, forced: Bool) -> ActiveTermination {
-        ActiveTermination(
-            appName: app.name,
-            bundleIdentifier: app.bundleIdentifier,
-            pid: app.id,
-            forced: forced
-        )
-    }
-
-    private func recordTerminationRequested(_ app: AppGroup, forced: Bool) {
-        DiagnosticLogService.record(
-            category: "process",
-            action: "terminationRequested",
-            fields: [
-                "name": app.name,
-                "pid": String(app.id),
-                "bundleIdentifier": app.bundleIdentifier ?? "none",
-                "processCount": String(app.processCount),
-                "forced": String(forced),
-                "frontmostBundleIdentifier": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none",
-                "lightStatsActive": String(NSApp.isActive)
-            ]
-        )
-    }
-
-    private func recordTermination(
-        _ app: AppGroup,
-        forced: Bool,
-        success: Bool,
-        durationMilliseconds: Int? = nil
-    ) {
-        var fields = [
-            "name": app.name,
-            "pid": String(app.id),
-            "bundleIdentifier": app.bundleIdentifier ?? "none",
-            "forced": String(forced),
-            "success": String(success)
-        ]
-        if let durationMilliseconds {
-            fields["durationMilliseconds"] = String(durationMilliseconds)
-        }
-        DiagnosticLogService.record(
-            level: success ? .info : .error,
-            category: "process",
-            action: "terminationCompleted",
-            fields: fields
-        )
-    }
-
     /// Check if a process is still running
     func isProcessAlive(_ pid: pid_t) -> Bool {
         processService.isProcessAlive(pid)
@@ -455,14 +470,111 @@ final class AppMemoryManager: ObservableObject {
     private var iconCache: [String: NSImage] = [:]
 }
 
+nonisolated private struct UncheckedSendableBox<Value>: @unchecked Sendable {
+    let value: Value
+}
+
 private extension AppMemoryManager {
 
+    func applyPinnedPartition(pinnedKeys: Set<String>) {
+        let split = CleanupPinnedGroupPolicy.repartition(
+            top: runningApps,
+            pinnedMembers: pinnedRunningApps,
+            pinnedKeys: pinnedKeys
+        )
+        runningApps = split.top
+        pinnedRunningApps = split.pinnedMembers
+    }
+
+    static func makeActiveTermination(_ app: AppGroup, forced: Bool) -> ActiveTermination {
+        ActiveTermination(
+            appName: app.name,
+            bundleIdentifier: app.bundleIdentifier,
+            pid: app.id,
+            forced: forced
+        )
+    }
+
+    func recordTerminationRequested(_ app: AppGroup, forced: Bool) {
+        DiagnosticLogService.record(
+            category: "process",
+            action: "terminationRequested",
+            fields: [
+                "name": app.name,
+                "pid": String(app.id),
+                "bundleIdentifier": app.bundleIdentifier ?? "none",
+                "processCount": String(app.processCount),
+                "forced": String(forced),
+                "frontmostBundleIdentifier": NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "none",
+                "lightStatsActive": String(NSApp.isActive)
+            ]
+        )
+    }
+
+    func recordTermination(
+        _ app: AppGroup,
+        forced: Bool,
+        success: Bool,
+        durationMilliseconds: Int? = nil
+    ) {
+        var fields = [
+            "name": app.name,
+            "pid": String(app.id),
+            "bundleIdentifier": app.bundleIdentifier ?? "none",
+            "forced": String(forced),
+            "success": String(success)
+        ]
+        if let durationMilliseconds {
+            fields["durationMilliseconds"] = String(durationMilliseconds)
+        }
+        DiagnosticLogService.record(
+            level: success ? .info : .error,
+            category: "process",
+            action: "terminationCompleted",
+            fields: fields
+        )
+    }
+
+    func captureRunningApplicationSnapshots() -> [RunningApplicationSnapshot] {
+        if let runningApplicationsProvider {
+            return runningApplicationsProvider()
+        }
+        return NSWorkspace.shared.runningApplications.compactMap { app in
+            let policy = app.activationPolicy
+            guard policy == .regular || policy == .accessory else { return nil }
+            let pid = app.processIdentifier
+            guard pid > 0 else { return nil }
+            let rawLocalized = app.localizedName
+            let resolvedName = rawLocalized ?? processService.getProcessName(for: pid) ?? "Unknown"
+            return RunningApplicationSnapshot(
+                pid: pid,
+                name: resolvedName,
+                rawLocalizedName: rawLocalized,
+                bundlePath: app.bundleURL?.path,
+                executablePath: app.executableURL?.path,
+                bundleIdentifier: app.bundleIdentifier,
+                isRegularActivation: policy == .regular
+            )
+        }
+    }
+
     func buildAppGroups(
-        guiApps: [NSRunningApplication],
+        preparedCandidates: [PreparedMonitoredCandidate],
         topProcesses: [TopProcessInfo],
-        launchdSnapshot: LaunchdJobRegistry.Snapshot
+        labelsByPid: [pid_t: String]
     ) -> (apps: [AppGroup], pinnedMembers: [AppGroup]) {
-        let monitoredApps = buildMonitoredAppCandidates(from: guiApps)
+        let monitoredApps = preparedCandidates.map { item in
+            MonitoredAppCandidate(
+                pid: item.pid,
+                name: item.name,
+                icon: item.icon,
+                bundleIdentifier: item.canonicalBundleInfo.bundleId,
+                bundlePath: item.canonicalBundleInfo.bundlePath,
+                execPath: item.canonicalBundleInfo.execPath,
+                bundleInfo: item.canonicalBundleInfo,
+                activationPolicy: item.isRegularActivation ? .regular : .accessory
+            )
+        }
         var monitoredByKey: [String: MonitoredAppCandidate] = [:]
         var monitoredByPid: [pid_t: String] = [:]
         var monitoredByBundleId: [String: String] = [:]
@@ -522,7 +634,7 @@ private extension AppMemoryManager {
             for: backgroundProcesses,
             parentByPid: parentByPid
         ) { process in
-            backgroundOwner(for: process, launchdSnapshot: launchdSnapshot)
+            backgroundOwner(for: process, launchdLabel: labelsByPid[process.pid])
         }
         for process in backgroundProcesses {
             backgroundAccumulator.add(process, owner: backgroundOwners[process.pid])
@@ -538,101 +650,18 @@ private extension AppMemoryManager {
         return (split.top, split.pinnedMembers)
     }
 
-    /// The installed application or launchd service behind a process that no running application claims.
-    ///
-    /// A background process is attributed through installed applications first (bundle id or launchd
-    /// job label), then falls back to the launchd service name when a plist owns a non-bundled daemon.
     func backgroundOwner(
         for process: TopProcessInfo,
-        launchdSnapshot: LaunchdJobRegistry.Snapshot
+        launchdLabel: String?
     ) -> BackgroundOwnerPolicy.Owner? {
-        let label = launchdSnapshot.label(forProgramPath: process.command, arguments: process.arguments)
         if let appOwner = BackgroundOwnerPolicy.owner(
             for: process,
-            launchdLabel: label,
-            resolve: installedAppOwner(for:)
+            launchdLabel: launchdLabel,
+            resolve: { installedOwnerCache[$0] ?? nil }
         ) {
             return appOwner
         }
-        return BackgroundOwnerPolicy.launchdServiceOwner(forLabel: label)
-    }
-
-    func installedAppOwner(for bundleIdentifier: String) -> BackgroundOwnerPolicy.Owner? {
-        if let cached = installedOwnerCache[bundleIdentifier] {
-            return cached
-        }
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
-            installedOwnerCache[bundleIdentifier] = .some(nil)
-            return nil
-        }
-        let name = FileManager.default.displayName(atPath: url.path)
-        let owner = BackgroundOwnerPolicy.Owner(
-            key: bundleIdentifier,
-            name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name
-        )
-        installedOwnerCache[bundleIdentifier] = owner
-        return owner
-    }
-
-    func buildMonitoredAppCandidates(from guiApps: [NSRunningApplication]) -> [MonitoredAppCandidate] {
-        guiApps.compactMap { app in
-            guard app.activationPolicy == .regular || app.activationPolicy == .accessory else { return nil }
-            let pid = app.processIdentifier
-            guard pid > 0 else { return nil }
-
-            let guiBundlePath = app.bundleURL?.path
-            let guiExecPath = app.executableURL?.path
-            let guiBundleId = app.bundleIdentifier
-            let guiBundleInfo = ProcessBundleInfo(execPath: guiExecPath, bundlePath: guiBundlePath, bundleId: guiBundleId)
-            guard shouldShowProcess(guiBundleInfo, processName: app.localizedName) else { return nil }
-
-            // Canonicalize helper/accessory processes to the root app bundle whenever possible.
-            let resolvedBundleInfo = guiExecPath.map(ProcessBundleResolver.resolve) ?? guiBundleInfo
-            let canonicalBundleInfo = ProcessBundleInfo(
-                execPath: resolvedBundleInfo.execPath ?? guiExecPath,
-                bundlePath: resolvedBundleInfo.bundlePath ?? guiBundlePath,
-                bundleId: resolvedBundleInfo.bundleId ?? guiBundleId
-            )
-
-            let iconKey = canonicalBundleInfo.bundlePath
-                ?? canonicalBundleInfo.bundleId
-                ?? guiExecPath
-                ?? "pid:\(pid)"
-            let compactIcon = resolvedCompactIcon(
-                bundlePath: canonicalBundleInfo.bundlePath ?? guiBundlePath,
-                executablePath: canonicalBundleInfo.execPath ?? guiExecPath,
-                cacheKey: iconKey
-            )
-
-            return MonitoredAppCandidate(
-                pid: pid,
-                name: app.localizedName ?? processService.getProcessName(for: pid) ?? "Unknown",
-                icon: compactIcon,
-                bundleIdentifier: canonicalBundleInfo.bundleId,
-                bundlePath: canonicalBundleInfo.bundlePath,
-                execPath: canonicalBundleInfo.execPath,
-                bundleInfo: canonicalBundleInfo,
-                activationPolicy: app.activationPolicy
-            )
-        }
-    }
-
-    func resolvedCompactIcon(
-        bundlePath: String?,
-        executablePath: String?,
-        cacheKey: String
-    ) -> NSImage {
-        if let cached = iconCache[cacheKey] {
-            return cached
-        }
-        let icon = StandaloneBitmap.decodeBundleIcon(
-            bundlePath: bundlePath,
-            executablePath: executablePath,
-            pointSize: NSSize(width: 22, height: 22),
-            scale: 2
-        ) ?? defaultAppIcon
-        iconCache[cacheKey] = icon
-        return icon
+        return BackgroundOwnerPolicy.launchdServiceOwner(forLabel: launchdLabel)
     }
 
     func preferredMonitoredCandidate(

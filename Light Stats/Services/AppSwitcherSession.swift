@@ -3,152 +3,163 @@
 //  Light Stats
 //
 
+import CoreGraphics
 import Foundation
 
-/// Selection state for the window switcher.
+/// Selection state for the full-window grid switcher.
 ///
-/// Pure, and time-free: the whole keyboard model — what starts selected, how Tab wraps, how the
-/// window selection moves inside an application, what a commit returns, and that cancelling returns
-/// nothing — is decided here and covered by tests. The event tap above it only translates key
-/// events into these four calls, which is the part that cannot be tested anyway.
+/// Pure and time-free: initial selection, horizontal stepping (wrapping for keyboard `⌘Tab`,
+/// bounded for trackpad swipes), visual-column-aligned vertical row jumping across centered rows,
+/// pointer selection, commit, and cancel are all decided here and covered by unit tests.
 nonisolated struct AppSwitcherSession {
 
-    /// Which panel shape this session belongs to. Chosen once, when the session starts.
-    private(set) var mode: AppSwitcherMode
-    /// Applications in most-recently-used order, with their windows.
-    private(set) var groups: [ApplicationWindowGroup]
-    /// Every window in that same order, flattened. This is what the grid mode shows and moves
-    /// through, so the two modes differ in presentation and key meaning, not in what exists.
-    private(set) var flatWindows: [WindowPreviewItem]
-    private(set) var groupIndex: Int = 0
-    /// Which window of the selected application commit would use.
-    private(set) var windowIndex: Int = 0
-    /// Which window of `flatWindows` the grid mode has selected.
-    private(set) var flatIndex: Int = 0
+    /// Every candidate window in cross-application recency order.
+    private(set) var windows: [WindowPreviewItem]
+    /// Index of the highlighted window in `windows`.
+    private(set) var selectedIndex: Int = 0
 
-    var isShowing: Bool { !groups.isEmpty }
+    var isShowing: Bool { !windows.isEmpty }
 
-    init(groups: [ApplicationWindowGroup], mode: AppSwitcherMode = .twoLevel) {
-        self.mode = mode
-        self.groups = groups.filter { !$0.windows.isEmpty }
-        self.flatWindows = self.groups.flatMap(\.windows)
-        selectInitialGroup(backwards: false)
+    init(
+        windows: [WindowPreviewItem],
+        backwards: Bool = false,
+        startsAtCurrentWindow: Bool = false
+    ) {
+        self.windows = windows
+        selectInitialWindow(backwards: backwards, startsAtCurrentWindow: startsAtCurrentWindow)
     }
 
-    mutating func selectInitialGroup(backwards: Bool) {
-        groupIndex = backwards ? max(groups.count - 1, 0) : min(1, max(groups.count - 1, 0))
-        windowIndex = 0
-        flatIndex = backwards
-            ? max(flatWindows.count - 1, 0)
-            : min(1, max(flatWindows.count - 1, 0))
+    init(
+        groups: [ApplicationWindowGroup],
+        recency: [pid_t] = [],
+        windowRecency: [CGWindowID] = [],
+        backwards: Bool = false,
+        startsAtCurrentWindow: Bool = false
+    ) {
+        self.init(
+            windows: ApplicationOrdering.orderedWindows(
+                groups: groups,
+                recency: recency,
+                windowRecency: windowRecency
+            ),
+            backwards: backwards,
+            startsAtCurrentWindow: startsAtCurrentWindow
+        )
     }
 
-    var selectedGroup: ApplicationWindowGroup? {
-        groups.indices.contains(groupIndex) ? groups[groupIndex] : nil
+    mutating func selectInitialWindow(backwards: Bool, startsAtCurrentWindow: Bool = false) {
+        guard !windows.isEmpty else {
+            selectedIndex = 0
+            return
+        }
+        if startsAtCurrentWindow {
+            selectedIndex = 0
+            return
+        }
+        selectedIndex = backwards
+            ? windows.count - 1
+            : min(1, windows.count - 1)
     }
 
     var selectedWindow: WindowPreviewItem? {
-        if mode == .grid {
-            return flatWindows.indices.contains(flatIndex) ? flatWindows[flatIndex] : nil
-        }
-        guard let group = selectedGroup, group.windows.indices.contains(windowIndex) else { return nil }
-        return group.windows[windowIndex]
+        windows.indices.contains(selectedIndex) ? windows[selectedIndex] : nil
     }
 
-    /// Moves the application selection. Positive wraps forward, so holding ⌘ and tapping Tab cycles
-    /// rather than stopping at the end.
-    mutating func advance(by offset: Int) {
-        guard !groups.isEmpty else { return }
-        if mode == .grid {
-            guard !flatWindows.isEmpty else { return }
-            flatIndex = wrapped(flatIndex + offset, count: flatWindows.count)
-            return
+    /// Steps left or right through the window list.
+    ///
+    /// - Parameters:
+    ///   - offset: Positive moves right/forward; negative moves left/backward.
+    ///   - wraps: Keyboard `⌘Tab` wraps at the ends; continuous trackpad swipes stop cleanly at the
+    ///     first and last window so a fast swipe cannot overshoot back to the beginning.
+    /// - Returns: `true` if `selectedIndex` changed.
+    @discardableResult
+    mutating func advance(by offset: Int, wraps: Bool = true) -> Bool {
+        guard windows.count > 1, offset != 0 else { return false }
+        let previous = selectedIndex
+        if wraps {
+            selectedIndex = wrapped(selectedIndex + offset, count: windows.count)
+        } else {
+            selectedIndex = min(max(selectedIndex + offset, 0), windows.count - 1)
         }
-        groupIndex = wrapped(groupIndex + offset, count: groups.count)
-        // Each application has its own window list, so the window selection cannot survive the move.
-        windowIndex = 0
+        return selectedIndex != previous
     }
 
-    /// Moves within the selected application's windows.
-    mutating func moveWindow(by offset: Int) {
-        if mode == .grid {
-            advance(by: offset)
-            return
+    /// Moves up or down across rows in a centered `columns`-wide grid, landing on the tile visually
+    /// aligned with the current tile's horizontal center.
+    ///
+    /// - Parameters:
+    ///   - rowOffset: `-1` moves up a row; `+1` moves down a row.
+    ///   - columns: Column count of the rendered grid.
+    ///   - wraps: Whether moving past the top or bottom row wraps around.
+    /// - Returns: `true` if `selectedIndex` changed.
+    @discardableResult
+    mutating func moveRow(by rowOffset: Int, columns: Int, wraps: Bool = false) -> Bool {
+        let cols = max(columns, 1)
+        let total = windows.count
+        guard total > cols, rowOffset != 0 else { return false }
+
+        let rowCount = (total + cols - 1) / cols
+        let currentRow = selectedIndex / cols
+        let currentCol = selectedIndex % cols
+        let currentRowWidth = itemsInRow(currentRow, total: total, columns: cols)
+        let currentCenterX = CGFloat(currentCol) + CGFloat(cols - currentRowWidth) * 0.5
+
+        let targetRow: Int
+        if wraps {
+            targetRow = wrapped(currentRow + rowOffset, count: rowCount)
+        } else {
+            targetRow = min(max(currentRow + rowOffset, 0), rowCount - 1)
         }
-        guard let group = selectedGroup, group.windows.count > 1 else { return }
-        windowIndex = wrapped(windowIndex + offset, count: group.windows.count)
+        guard targetRow != currentRow else { return false }
+
+        let targetRowStart = targetRow * cols
+        let targetRowWidth = itemsInRow(targetRow, total: total, columns: cols)
+        var bestCol = 0
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for candidateCol in 0..<targetRowWidth {
+            let candidateCenterX = CGFloat(candidateCol) + CGFloat(cols - targetRowWidth) * 0.5
+            let distance = abs(candidateCenterX - currentCenterX)
+            if distance < bestDistance - 0.001 {
+                bestDistance = distance
+                bestCol = candidateCol
+            }
+        }
+
+        let nextIndex = min(targetRowStart + bestCol, total - 1)
+        guard nextIndex != selectedIndex else { return false }
+        selectedIndex = nextIndex
+        return true
     }
 
-    mutating func selectGroup(at index: Int) {
-        guard groups.indices.contains(index) else { return }
-        groupIndex = index
-        windowIndex = 0
-        if mode == .grid, let first = flatWindows.firstIndex(where: { $0.processID == groups[index].processID }) {
-            flatIndex = first
-        }
+    @discardableResult
+    mutating func selectWindow(at index: Int) -> Bool {
+        guard windows.indices.contains(index), index != selectedIndex else { return false }
+        selectedIndex = index
+        return true
     }
 
-    /// Pointer target. In the grid mode `index` addresses `flatWindows`; in the two-level mode it
-    /// addresses the selected application's own window list.
-    mutating func selectWindow(at index: Int) {
-        if mode == .grid {
-            guard flatWindows.indices.contains(index) else { return }
-            flatIndex = index
-            return
-        }
-        guard let group = selectedGroup, group.windows.indices.contains(index) else { return }
-        windowIndex = index
-    }
-
-    /// The window the user settled on, and the end of the session.
+    /// Commits the highlighted window and ends the session.
     mutating func commit() -> WindowPreviewItem? {
         let window = selectedWindow
-        groups = []
-        flatWindows = []
-        groupIndex = 0
-        windowIndex = 0
-        flatIndex = 0
+        windows = []
+        selectedIndex = 0
         return window
     }
 
-    /// Abandons the session without a selection.
+    /// Abandons the session without switching windows.
     mutating func cancel() {
-        groups = []
-        flatWindows = []
-        groupIndex = 0
-        windowIndex = 0
-        flatIndex = 0
+        windows = []
+        selectedIndex = 0
     }
 
-    /// Whether the pointer is over the given point, in Accessibility space — the panel stops
-    /// dismissing itself while the pointer is on it.
+    private func itemsInRow(_ row: Int, total: Int, columns: Int) -> Int {
+        let start = row * columns
+        guard start < total else { return 0 }
+        return min(columns, total - start)
+    }
+
     private func wrapped(_ value: Int, count: Int) -> Int {
         guard count > 0 else { return 0 }
         return ((value % count) + count) % count
-    }
-}
-
-/// Ordering for the switcher's application list.
-nonisolated enum ApplicationOrdering {
-
-    /// Most-recently-used first, with anything the tracker has never seen appended in the order
-    /// `NSWorkspace` returns so a never-activated application cannot be silently dropped.
-    static func mostRecentlyUsed(
-        groups: [ApplicationWindowGroup],
-        recency: [pid_t]
-    ) -> [ApplicationWindowGroup] {
-        let rank = Dictionary(uniqueKeysWithValues: recency.enumerated().map { ($0.element, $0.offset) })
-        return groups.enumerated().sorted { lhs, rhs in
-            switch (rank[lhs.element.processID], rank[rhs.element.processID]) {
-            case let (.some(leftRank), .some(rightRank)):
-                return leftRank < rightRank
-            case (.some, .none):
-                return true
-            case (.none, .some):
-                return false
-            case (.none, .none):
-                return lhs.offset < rhs.offset
-            }
-        }.map(\.element)
     }
 }

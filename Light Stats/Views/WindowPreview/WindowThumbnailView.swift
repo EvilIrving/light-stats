@@ -6,38 +6,40 @@
 import AppKit
 import SwiftUI
 
-/// A window's picture, or a legible stand-in for it.
-///
-/// The stand-in is not a failure state, it is the normal one: without Screen Recording permission
-/// every card renders this way, and it still shows the window's icon and title — which is most of
-/// what the preview is for. That is what lets the Dock preview and the switcher exist at all for a
-/// user who has not granted the permission, instead of the features simply being absent.
-///
-/// It is drawn immediately and always, never as a loading state. A switcher session rebuilds every
-/// card, so a spinner here means the panel opens as a row of spinners on every single ⌘Tab; the
-/// application icon is available at once and the capture fades in over it when it arrives.
+/// Renders a window's Retina thumbnail immediately from the synchronous mirror when cached,
+/// refreshing stale pixels in place without ever flashing back to an empty placeholder.
 struct WindowThumbnailView: View {
 
     let windowID: CGWindowID?
     let size: CGSize
     let title: String
     let bundleIdentifier: String?
-    /// `nil` when thumbnails are switched off, which is not the same as "not granted yet": with the
-    /// feature off we do not even ask the service.
     let service: WindowThumbnailService?
 
-    @State private var image: CGImage?
-    /// A capture was attempted and produced nothing — permission missing, or the window is gone.
+    @State private var liveImage: CGImage?
+    @State private var loadedWindowID: CGWindowID?
     @State private var captureFailed = false
+
+    private static let retinaScale: CGFloat = 2
+
+    private var activeImage: CGImage? {
+        if loadedWindowID == windowID, let liveImage {
+            return liveImage
+        }
+        guard let service, let windowID else { return nil }
+        return service.cachedThumbnail(for: windowID)
+    }
 
     var body: some View {
         ZStack {
-            standIn
-            if let image {
-                Image(decorative: image, scale: 1, orientation: .up)
+            if let image = activeImage {
+                Color.black.opacity(0.22)
+                Image(decorative: image, scale: Self.retinaScale, orientation: .up)
                     .resizable()
+                    .interpolation(.high)
                     .scaledToFit()
-                    .transition(.opacity)
+            } else {
+                standIn
             }
         }
         .frame(width: size.width, height: size.height)
@@ -47,17 +49,19 @@ struct WindowThumbnailView: View {
         }
     }
 
-    /// Re-runs the capture when either the window or the requested size changes, and not when the
-    /// view merely re-renders — SwiftUI cancels and restarts a `task(id:)` on every change of `id`.
+    private var pixelRequestWidth: CGFloat {
+        size.width * Self.retinaScale
+    }
+
     private var requestKey: String {
         guard let windowID else { return "none" }
-        return "\(windowID)-\(Int(size.width))-\(service != nil)"
+        return "\(windowID)-\(Int(pixelRequestWidth))-\(service != nil)"
     }
 
     private var standIn: some View {
         ZStack {
-            Color.white.opacity(0.05)
-            if let icon = appIcon {
+            Color.white.opacity(0.045)
+            if let icon = Self.cachedAppIcon(bundleIdentifier: bundleIdentifier) {
                 Image(nsImage: icon)
                     .resizable()
                     .scaledToFit()
@@ -68,7 +72,6 @@ struct WindowThumbnailView: View {
                     .foregroundStyle(.white.opacity(0.28))
             }
         }
-        // 没图的时候至少说清楚为什么：缩略图开关关掉是自己的选择，就不标了。
         .overlay(alignment: .bottomTrailing) {
             if captureFailed {
                 Image(systemName: "eye.slash")
@@ -81,26 +84,25 @@ struct WindowThumbnailView: View {
     }
 
     private var glyphSize: CGFloat {
-        min(max(min(size.width, size.height) * 0.26, 18), 40)
+        min(max(min(size.width, size.height) * 0.28, 20), 44)
     }
 
-    private var appIcon: NSImage? {
+    static func cachedAppIcon(bundleIdentifier: String?) -> NSImage? {
         guard let bundleIdentifier else { return nil }
-        if let cached = Self.iconCache.object(forKey: bundleIdentifier as NSString) { return cached }
+        if let cached = iconCache.object(forKey: bundleIdentifier as NSString) { return cached }
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else { return nil }
         let icon = StandaloneBitmap.decodeBundleIcon(
             bundlePath: url.path,
             pointSize: NSSize(width: 40, height: 40),
             scale: 2
         ) ?? NSWorkspace.shared.icon(forFile: url.path)
-        Self.iconCache.setObject(icon, forKey: bundleIdentifier as NSString)
+        iconCache.setObject(icon, forKey: bundleIdentifier as NSString)
         return icon
     }
 
-    /// 每个 bundle id 只问一次 LaunchServices：一次会话里每张卡片都要图标，每次都去查会把首帧拖住。
     private static let iconCache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 24
+        cache.countLimit = 32
         return cache
     }()
 
@@ -109,17 +111,36 @@ struct WindowThumbnailView: View {
     }
 
     private func load() async {
-        image = nil
-        captureFailed = false
-        guard let service, let windowID else {
-            // 缩略图开关关着：站位图就是最终样子。
+        if loadedWindowID != windowID {
+            liveImage = nil
+            loadedWindowID = windowID
+            captureFailed = false
+        }
+        guard let service, let windowID else { return }
+
+        let targetPixels = WindowThumbnailService.pixelWidth(for: pixelRequestWidth)
+        if let cached = service.cachedThumbnail(for: windowID),
+           service.hasFreshThumbnail(for: windowID, pixelWidth: targetPixels) {
+            liveImage = cached
+            captureFailed = false
             return
         }
-        let captured = await service.thumbnail(for: windowID, width: size.width, title: title)
+
+        let hadImmediateImage = activeImage != nil
+        let captured = await service.thumbnail(for: windowID, width: pixelRequestWidth, title: title)
         guard !Task.isCancelled else { return }
-        withAnimation(.easeOut(duration: 0.16)) {
-            image = captured
-            captureFailed = captured == nil
+        loadedWindowID = windowID
+        if let captured {
+            if hadImmediateImage {
+                liveImage = captured
+            } else {
+                withAnimation(.easeOut(duration: 0.10)) {
+                    liveImage = captured
+                }
+            }
+            captureFailed = false
+        } else if !hadImmediateImage {
+            captureFailed = true
         }
     }
 }

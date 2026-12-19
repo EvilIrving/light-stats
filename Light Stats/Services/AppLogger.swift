@@ -18,8 +18,8 @@ import os
 nonisolated struct AppLogger {
 
     /// Host app OSLog subsystem. Matches `PRODUCT_BUNDLE_IDENTIFIER` so Console
-    /// predicates and the process identity stay aligned. One definition for the app.
-    static let subsystem = "cain.com.light-stats"
+    /// predicates and the process identity stay aligned across Prod and Dev channels.
+    static var subsystem: String { AppRuntimeIdentity.bundleIdentifier }
 
     private let logger: Logger
     private let category: String

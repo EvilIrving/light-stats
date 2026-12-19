@@ -31,6 +31,7 @@ nonisolated enum WindowListService {
         var role: String?
         var subrole: String?
         var frame: CGRect?
+        var isModal: Bool
         var windowNumber: CGWindowID?
     }
 
@@ -42,30 +43,45 @@ nonisolated enum WindowListService {
         kAXSubroleAttribute,
         kAXPositionAttribute,
         kAXSizeAttribute,
-        "AXWindowNumber"
+        "AXModal"
     ]
 
     /// Windows of `processID`, in the order the preview surfaces show them: on-screen first, then
     /// top-to-bottom, left-to-right.
-    ///
-    /// - Parameter serverWindows: the application's WindowServer entries, when the caller already
-    ///   holds them. Enumerating every running application then costs one snapshot instead of one
-    ///   per application.
     static func windows(
         forApplication processID: pid_t,
         userExclusions: Set<String>,
         serverWindows: [WindowServerInventory.Entry]? = nil,
+        inactiveSpaceWindowIDs: Set<CGWindowID> = [],
         priority: AXCommandQueue.Priority = .interactive
     ) -> [WindowPreviewItem] {
         AXCommandQueue.shared.sync(priority: priority, label: "windowList.enumerate") {
-            windowsOnQueue(forApplication: processID, userExclusions: userExclusions, serverWindows: serverWindows)
+            windowsOnQueue(
+                forApplication: processID,
+                userExclusions: userExclusions,
+                serverWindows: serverWindows,
+                inactiveSpaceWindowIDs: inactiveSpaceWindowIDs
+            )
         }
+    }
+
+    static func tabTitles(in application: AXUIElement) -> [String] {
+        AXCommandQueue.shared.sync(priority: .background, label: "windowList.tabs") {
+            tabButtons(in: application).map(\.title)
+        }
+    }
+
+    private struct RawElementRead {
+        var element: AXUIElement
+        var attributes: BatchedWindowAttributes
+        var resolvedWindowID: CGWindowID?
     }
 
     private static func windowsOnQueue(
         forApplication processID: pid_t,
         userExclusions: Set<String>,
-        serverWindows: [WindowServerInventory.Entry]?
+        serverWindows: [WindowServerInventory.Entry]?,
+        inactiveSpaceWindowIDs: Set<CGWindowID>
     ) -> [WindowPreviewItem] {
         let application = AXUIElementCreateApplication(processID)
         AXUIElementSetMessagingTimeout(application, applicationTimeout)
@@ -76,42 +92,81 @@ nonisolated enum WindowListService {
         let bundleIdentifier = running?.bundleIdentifier
         let executableName = running?.executableURL?.lastPathComponent
         let appName = running?.localizedName ?? ""
-        // One WindowServer snapshot for the whole app, not one per window.
+        let isAppHidden = running?.isHidden == true
         let entries = serverWindows ?? WindowServerInventory.windows(of: processID)
+        let serverByID = Dictionary(uniqueKeysWithValues: entries.map { ($0.windowID, $0) })
 
-        var items: [WindowPreviewItem] = []
+        var claimedWindowIDs = Set<CGWindowID>()
+        var reads: [RawElementRead] = []
+        reads.reserveCapacity(elements.count)
+
         for element in elements {
             AXUIElementSetMessagingTimeout(element, windowEnumTimeout)
             let attributes = readWindowAttributes(of: element)
-
-            let candidate = SnapWindowCandidate(
-                role: attributes.role,
-                subrole: attributes.subrole,
-                title: attributes.title,
-                bundleIdentifier: bundleIdentifier,
-                executableName: executableName,
-                frame: attributes.frame,
-                isMinimized: attributes.isMinimized,
-                isFullScreen: attributes.isFullScreen == true
-            )
-            guard SnapWindowEligibility.isPreviewable(candidate, userExclusions: userExclusions) else {
-                continue
-            }
-
+            let unclaimedEntries = entries.filter { !claimedWindowIDs.contains($0.windowID) }
             let windowID = resolveWindowID(
                 directWindowID: attributes.windowNumber,
                 title: attributes.title,
-                frame: candidate.frame,
-                serverWindows: entries
+                frame: attributes.frame,
+                serverWindows: unclaimedEntries
             )
+            if let windowID {
+                claimedWindowIDs.insert(windowID)
+            }
+            reads.append(RawElementRead(element: element, attributes: attributes, resolvedWindowID: windowID))
+        }
+
+        let appHasPrimaryWindow = reads.contains { read in
+            SwitcherWindowPolicy.isPrimaryCandidate(
+                read.attributes.role,
+                subrole: read.attributes.subrole,
+                isModal: read.attributes.isModal,
+                frame: read.attributes.frame
+            )
+        }
+
+        var items: [WindowPreviewItem] = []
+        for read in reads {
+            let attributes = read.attributes
+            let windowID = read.resolvedWindowID
+            let serverEntry = windowID.flatMap { serverByID[$0] }
+            let isOnInactiveSpace = windowID.map { inactiveSpaceWindowIDs.contains($0) } ?? false
+
+            let switcherCandidate = SwitcherWindowPolicy.AXCandidate(
+                role: attributes.role,
+                subrole: attributes.subrole,
+                title: attributes.title,
+                frame: attributes.frame,
+                isMinimized: attributes.isMinimized,
+                isFullScreen: attributes.isFullScreen == true,
+                isModal: attributes.isModal,
+                isAppHidden: isAppHidden,
+                windowID: windowID,
+                isOnScreenInServer: serverEntry?.isOnScreen,
+                isOnInactiveSpace: isOnInactiveSpace
+            )
+            guard SwitcherWindowPolicy.shouldInclude(
+                switcherCandidate,
+                appHasPrimaryWindow: appHasPrimaryWindow,
+                bundleIdentifier: bundleIdentifier,
+                executableName: executableName,
+                userExclusions: userExclusions
+            ) else {
+                continue
+            }
+
+            let isVisibleOnCurrentSpace = !attributes.isMinimized
+                && !isOnInactiveSpace
+                && (serverEntry?.isOnScreen ?? true)
+
             items.append(
                 WindowPreviewItem(
-                    id: WindowPreviewItem.identifier(processID: processID, windowID: windowID, element: element),
-                    title: attributes.title.isEmpty ? (bundleIdentifier ?? "window.list.untitled".localized) : attributes.title,
+                    id: WindowPreviewItem.identifier(processID: processID, windowID: windowID, element: read.element),
+                    title: attributes.title.isEmpty ? (appName.isEmpty ? "window.list.untitled".localized : appName) : attributes.title,
                     isMinimized: attributes.isMinimized,
-                    isOnScreen: !attributes.isMinimized,
-                    frame: candidate.frame,
-                    element: element,
+                    isOnScreen: isVisibleOnCurrentSpace,
+                    frame: attributes.frame,
+                    element: read.element,
                     processID: processID,
                     appName: appName,
                     bundleIdentifier: bundleIdentifier,
@@ -124,6 +179,7 @@ nonisolated enum WindowListService {
     }
 
     private static func readWindowAttributes(of element: AXUIElement) -> BatchedWindowAttributes {
+        let directWindowNumber = PrivateWindowServerAPI.shared.windowID(of: element)
         var rawValues: CFArray?
         let status = AXUIElementCopyMultipleAttributeValues(
             element,
@@ -134,7 +190,7 @@ nonisolated enum WindowListService {
         guard status == .success,
               let values = rawValues as? [AnyObject],
               values.count == batchedAttributeNames.count else {
-            return readWindowAttributesIndividually(of: element)
+            return readWindowAttributesIndividually(of: element, directWindowNumber: directWindowNumber)
         }
 
         let isMinimized = (values[0] as? Bool) ?? false
@@ -142,6 +198,7 @@ nonisolated enum WindowListService {
         let isFullScreen = values[2] as? Bool
         let role = values[3] as? String
         let subrole = values[4] as? String
+        let isModal = (values[7] as? Bool) ?? false
 
         let directFrame: CGRect?
         if let origin = cgPoint(from: values[5]), let size = cgSize(from: values[6]) {
@@ -150,7 +207,6 @@ nonisolated enum WindowListService {
             directFrame = nil
         }
 
-        let windowNumber = (values[7] as? Int).flatMap { $0 > 0 ? CGWindowID($0) : nil }
         let frame = directFrame ?? WindowFrameResolver.frame(of: element, title: title.isEmpty ? nil : title)?.frame
 
         return BatchedWindowAttributes(
@@ -160,14 +216,19 @@ nonisolated enum WindowListService {
             role: role,
             subrole: subrole,
             frame: frame,
-            windowNumber: windowNumber
+            isModal: isModal,
+            windowNumber: directWindowNumber
         )
     }
 
-    private static func readWindowAttributesIndividually(of element: AXUIElement) -> BatchedWindowAttributes {
+    private static func readWindowAttributesIndividually(
+        of element: AXUIElement,
+        directWindowNumber: CGWindowID?
+    ) -> BatchedWindowAttributes {
         let isMinimized: Bool = AXElementReader.attribute(kAXMinimizedAttribute, from: element) ?? false
         let title: String = AXElementReader.attribute(kAXTitleAttribute, from: element) ?? ""
         let isFullScreen: Bool? = AXElementReader.attribute("AXFullScreen", from: element)
+        let isModal: Bool = AXElementReader.attribute("AXModal", from: element) ?? false
         return BatchedWindowAttributes(
             isMinimized: isMinimized,
             title: title,
@@ -175,7 +236,8 @@ nonisolated enum WindowListService {
             role: AXElementReader.attribute(kAXRoleAttribute, from: element),
             subrole: AXElementReader.attribute(kAXSubroleAttribute, from: element),
             frame: WindowFrameResolver.frame(of: element)?.frame,
-            windowNumber: WindowFrameResolver.windowNumber(of: element)
+            isModal: isModal,
+            windowNumber: directWindowNumber ?? WindowFrameResolver.windowNumber(of: element)
         )
     }
 

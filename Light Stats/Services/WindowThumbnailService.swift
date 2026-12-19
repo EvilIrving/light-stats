@@ -5,23 +5,12 @@
 
 import AppKit
 import CoreGraphics
+import os
 import OSLog
 import ScreenCaptureKit
 
-/// Captures and caches window thumbnails.
-///
-/// ScreenCaptureKit is the only path to another window's pixels, and it is TCC-gated, so this
-/// service is careful about two things:
-///
-/// 1. **It never captures unless it has to.** `SCShareableContent` is a full enumeration of every
-///    window on the system and is far more expensive than a single capture, so it is refreshed on a
-///    timer and reused.
-/// 2. **It never blocks a caller.** Capture is async and the result is cached, so hovering across a
-///    Dock with eight windows does not queue eight synchronous captures behind each other.
-///
-/// Capture is also the only thing here that needs Screen Recording. Everything else about the
-/// preview — titles, ordering, the AX join — works without it, which is what lets the same surfaces
-/// degrade to a title list instead of disappearing.
+/// Captures and caches window thumbnails with a lock-guarded synchronous read mirror so the window
+/// switcher renders cached previews on its very first frame without placeholder flicker.
 actor WindowThumbnailService {
 
     private struct CacheKey: Hashable {
@@ -34,38 +23,57 @@ actor WindowThumbnailService {
         var capturedAt: TimeInterval
     }
 
+    private struct SyncSnapshot: @unchecked Sendable {
+        var image: CGImage
+        var width: Int
+        var capturedAt: TimeInterval
+    }
+
     private let logger = AppLogger(category: "WindowThumbnails", mirrorsToJournal: false)
 
-    /// Thumbnails of a live window age: a page scrolls, a video plays. Long enough that hovering
-    /// back and forth is free, short enough that the picture is not obviously stale.
+    /// Bounded in-memory TTL. `cachedThumbnail` still serves the latest resident image during an
+    /// active switcher session while a background refresh updates stale pixels without blanking.
     private let cacheLifetime: TimeInterval = 4
-    /// `SCShareableContent` enumeration validity. Cheaper than capturing, dearer than everything
-    /// else, so it sits between the two.
     private let shareableLifetime: TimeInterval = 2
-    /// Bounded so a long session cannot grow without limit; thumbnails are large.
     private let maximumCacheEntries = 48
 
     private var cache: [CacheKey: CacheEntry] = [:]
     private var shareableWindows: [CGWindowID: SCWindow] = [:]
     private var shareableRefreshedAt: TimeInterval = -.infinity
-    /// Set when a capture fails with an authorization error, so a denied permission does not cause
-    /// one failed enumeration per hover for the rest of the session.
     private var isCaptureDenied = false
     private var inFlight: [CacheKey: Task<CGImage?, Never>] = [:]
     private var generation: UInt64 = 0
     private var shareableTask: Task<ShareableSnapshot?, Never>?
 
+    nonisolated private let syncMirror = OSAllocatedUnfairLock<[CGWindowID: SyncSnapshot]>(initialState: [:])
+
     private struct ShareableSnapshot: @unchecked Sendable {
         var windows: [CGWindowID: SCWindow]
     }
 
-    // MARK: - Public
+    // MARK: - Synchronous First-Frame Mirror
 
-    /// Whether the process can capture right now. Cheap, and deliberately not cached: the whole
-    /// point is to notice the moment the user grants it.
     nonisolated static var isAuthorized: Bool {
         ScreenRecordingPermission.isGranted
     }
+
+    /// Returns the newest resident thumbnail synchronously on `@MainActor` so opening the switcher
+    /// never flashes an empty placeholder while actor tasks spin up.
+    nonisolated func cachedThumbnail(for windowID: CGWindowID) -> CGImage? {
+        syncMirror.withLock { $0[windowID]?.image }
+    }
+
+    /// Whether the resident thumbnail already satisfies `pixelWidth` within `cacheLifetime`.
+    nonisolated func hasFreshThumbnail(for windowID: CGWindowID, pixelWidth: Int) -> Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let ttl = cacheLifetime
+        return syncMirror.withLock { snapshots in
+            guard let entry = snapshots[windowID] else { return false }
+            return entry.width >= pixelWidth && now - entry.capturedAt < ttl
+        }
+    }
+
+    // MARK: - Lifecycle & Cache Hygiene
 
     func clearCache() {
         generation &+= 1
@@ -76,12 +84,17 @@ actor WindowThumbnailService {
         shareableWindows.removeAll()
         shareableRefreshedAt = -.infinity
         inFlight.removeAll()
+        syncMirror.withLock { $0.removeAll() }
     }
 
     func purgeExpired() {
         let now = ProcessInfo.processInfo.systemUptime
-        cache = cache.filter { now - $0.value.capturedAt < cacheLifetime }
+        let ttl = cacheLifetime
+        cache = cache.filter { now - $0.value.capturedAt < ttl }
         if now - shareableRefreshedAt >= shareableLifetime { shareableWindows.removeAll() }
+        syncMirror.withLock { snapshots in
+            snapshots = snapshots.filter { now - $0.value.capturedAt < ttl }
+        }
     }
 
     func notePermissionDenied() {
@@ -93,11 +106,13 @@ actor WindowThumbnailService {
         shareableRefreshedAt = -.infinity
     }
 
-    /// A thumbnail of `windowID` at roughly `width` points.
-    ///
-    /// - Returns: `nil` when the window is gone, the permission is missing, or the capture failed —
-    ///   all of which the caller renders as a title-only card.
-    func thumbnail(for windowID: CGWindowID, width: CGFloat, title: String?) async -> CGImage? {
+    /// Captures or returns a cached thumbnail of `windowID` at `width` pixels.
+    func thumbnail(
+        for windowID: CGWindowID,
+        width: CGFloat,
+        title: String?,
+        maxAge: TimeInterval? = nil
+    ) async -> CGImage? {
         guard !isCaptureDenied, ScreenRecordingPermission.isGranted else {
             return nil
         }
@@ -105,13 +120,12 @@ actor WindowThumbnailService {
         let targetWidth = Self.pixelWidth(for: width)
         let key = CacheKey(windowID: windowID, width: targetWidth)
         let now = ProcessInfo.processInfo.systemUptime
+        let effectiveMaxAge = maxAge ?? cacheLifetime
         if let entry = cache.first(where: {
-            $0.key.windowID == windowID && $0.key.width >= targetWidth && now - $0.value.capturedAt < cacheLifetime
+            $0.key.windowID == windowID && $0.key.width >= targetWidth && now - $0.value.capturedAt < effectiveMaxAge
         })?.value {
             return entry.image
         }
-        // One capture per window at a time: the Dock preview and the app switcher can ask for the
-        // same window in the same frame.
         if let task = inFlight.first(where: { $0.key.windowID == windowID && $0.key.width >= targetWidth })?.value {
             return await task.value
         }
@@ -129,16 +143,39 @@ actor WindowThumbnailService {
         guard generation == token else { return nil }
         inFlight[key] = nil
         guard let image, !Task.isCancelled else { return nil }
-        cache[key] = CacheEntry(image: image, capturedAt: ProcessInfo.processInfo.systemUptime)
+        let capturedAt = ProcessInfo.processInfo.systemUptime
+        cache[key] = CacheEntry(image: image, capturedAt: capturedAt)
+        publishSyncSnapshot(windowID: windowID, image: image, width: targetWidth, capturedAt: capturedAt)
         trimCache()
         return image
     }
 
-    func prewarm(_ items: [WindowPreviewItem], width: CGFloat) async {
-        guard ScreenRecordingPermission.isGranted else { return }
-        for item in items.prefix(6) {
-            guard let windowID = item.windowID, !Task.isCancelled else { continue }
-            _ = await thumbnail(for: windowID, width: width, title: nil)
+    /// Concurrently pre-captures the leading windows so the grid opens with every visible tile warm.
+    func prewarm(_ items: [WindowPreviewItem], width: CGFloat, freshenLeadingCount: Int = 0) async {
+        guard !isCaptureDenied, ScreenRecordingPermission.isGranted else { return }
+        let candidates = Array(items.prefix(12))
+        guard !candidates.isEmpty else { return }
+        if !isShareableFresh {
+            await refreshShareableWindows()
+        }
+        guard !Task.isCancelled else { return }
+
+        let batchSize = 4
+        var start = 0
+        while start < candidates.count, !Task.isCancelled {
+            let end = min(start + batchSize, candidates.count)
+            let slice = candidates[start..<end]
+            let baseIndex = start
+            await withTaskGroup(of: Void.self) { group in
+                for (offset, item) in slice.enumerated() {
+                    guard let windowID = item.windowID else { continue }
+                    let maxAge: TimeInterval? = (baseIndex + offset) < freshenLeadingCount ? 1.2 : nil
+                    group.addTask { [weak self] in
+                        _ = await self?.thumbnail(for: windowID, width: width, title: item.title, maxAge: maxAge)
+                    }
+                }
+            }
+            start = end
         }
     }
 
@@ -193,8 +230,6 @@ actor WindowThumbnailService {
             DiagnosticLogService.record(level: .error, category: "windowManagement", action: "thumbnailUnavailable", fields: [
                 "reasonCode": "shareableContentFailed", "domain": nsError.domain, "code": String(nsError.code)
             ])
-            // A TCC denial surfaces here. Recording it stops the retry loop that would otherwise run
-            // on every hover for the rest of the session.
             if nsError.domain == SCStreamErrorDomain, nsError.code == SCStreamError.Code.userDeclined.rawValue {
                 isCaptureDenied = true
             }
@@ -215,7 +250,6 @@ actor WindowThumbnailService {
         configuration.showsCursor = false
         configuration.scalesToFit = true
         configuration.captureResolution = .best
-        // The drop shadow is a third of a window's bounding box and is pure noise in a thumbnail.
         configuration.ignoreShadowsSingleWindow = true
         configuration.ignoreGlobalClipSingleWindow = true
 
@@ -242,14 +276,6 @@ actor WindowThumbnailService {
         }
     }
 
-    // MARK: - Fallback capture
-
-    /// Pixels for a window ScreenCaptureKit has no `SCWindow` for: a minimised one, or one on a
-    /// Space that is not showing.
-    ///
-    /// It is the same thumbnail — through the same cache, the same in-flight task, the same
-    /// permission gate and the same trimmed pixel width — rather than a second pipeline. Only the
-    /// capture call differs, because that is the only part `SCShareableContent` cannot serve.
     private func captureByWindowID(_ windowID: CGWindowID, width: Int) -> CGImage? {
         let started = ProcessInfo.processInfo.systemUptime
         guard let fullSize = PrivateWindowServerAPI.shared.captureImage(windowID: windowID) else {
@@ -258,9 +284,6 @@ actor WindowThumbnailService {
             ])
             return nil
         }
-        // The WindowServer always answers full size — a 1280pt-wide window is 2560 pixels — so the
-        // thumbnail is scaled down here, by the same aspect rule the ScreenCaptureKit path asks its
-        // configuration for.
         let height = Self.pixelHeight(
             for: CGSize(width: fullSize.width, height: fullSize.height), width: width
         )
@@ -272,7 +295,6 @@ actor WindowThumbnailService {
         return image
     }
 
-    /// Scales a full-size frame down to the thumbnail size, keeping its own aspect.
     static func resized(_ image: CGImage, to size: CGSize) -> CGImage? {
         let width = Int(size.width.rounded())
         let height = Int(size.height.rounded())
@@ -286,25 +308,31 @@ actor WindowThumbnailService {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue
         ) else { return nil }
-        context.interpolationQuality = .medium
+        context.interpolationQuality = .high
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return context.makeImage()
     }
 
     // MARK: - Sizing
 
-    /// Pixel width for a requested point width, clamped so a very wide Dock preview cannot ask for a
-    /// 6K capture of every window.
+    /// Pixel width for a requested pixel target, clamped to keep memory bounded even on Retina tiles.
     static func pixelWidth(for width: CGFloat) -> Int {
-        Int(min(max(width, 120), 720))
+        Int(min(max(width, 120), 960))
     }
 
-    /// Height that preserves the window's aspect ratio, so a tall window is not squashed into a
-    /// letterbox.
     static func pixelHeight(for size: CGSize, width: Int) -> Int {
-        guard size.width > 1, size.height > 1 else { return Int(Double(width) * 0.62) }
+        guard size.width > 1, size.height > 1 else { return Int(Double(width) * 0.60) }
         let ratio = size.height / size.width
         return min(max(Int((Double(width) * ratio).rounded()), 80), 1_200)
+    }
+
+    private func publishSyncSnapshot(windowID: CGWindowID, image: CGImage, width: Int, capturedAt: TimeInterval) {
+        syncMirror.withLock { snapshots in
+            if let existing = snapshots[windowID], existing.width > width, capturedAt - existing.capturedAt < 1.0 {
+                return
+            }
+            snapshots[windowID] = SyncSnapshot(image: image, width: width, capturedAt: capturedAt)
+        }
     }
 
     private func trimCache() {
@@ -312,6 +340,10 @@ actor WindowThumbnailService {
         let sorted = cache.sorted { $0.value.capturedAt < $1.value.capturedAt }
         for entry in sorted.prefix(cache.count - maximumCacheEntries) {
             cache[entry.key] = nil
+        }
+        let activeIDs = Set(cache.keys.map(\.windowID))
+        syncMirror.withLock { snapshots in
+            snapshots = snapshots.filter { activeIDs.contains($0.key) }
         }
     }
 }

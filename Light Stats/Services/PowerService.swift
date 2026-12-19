@@ -261,24 +261,10 @@ actor PowerService {
         data.conditionOK = Self.conditionOK(from: properties)
         data.temperature = Self.batteryTemperatureCelsius(from: properties)
 
-        // 实时功耗：InstantAmperage(mA, 有符号) × Voltage(mV) → W。
-        if let voltage = (properties["Voltage"] as? NSNumber)?.doubleValue,
-           let a = signedRegistryInteger(properties["InstantAmperage"] ?? properties["Amperage"]),
-           abs(a) <= 30_000 {
-            let watts = Double(abs(a)) * voltage / 1_000_000.0
-            if watts >= 0, watts < 200 {
-                data.powerWatts = watts
-            }
-        }
-
-        if data.powerWatts == nil,
-           let telemetry = properties["PowerTelemetryData"] as? [String: Any],
-           let batteryPower = signedRegistryInteger(telemetry["BatteryPower"]) {
-            let watts = Double(abs(batteryPower)) / 1_000.0
-            if watts >= 0, watts < 200 {
-                data.powerWatts = watts
-            }
-        }
+        data.powerWatts = Self.resolvePowerWatts(
+            properties: properties,
+            smcSystemWatts: SMCInfo.getSystemPowerWatts()
+        )
 
         recordSmartBatteryDiagnostics(properties: properties, origins: merged.origins, data: data)
         return data
@@ -493,8 +479,56 @@ actor PowerService {
         return ["attempts": .privateValue(.array(attempts))]
     }
 
+    nonisolated static func resolvePowerWatts(
+        properties: [String: Any],
+        smcSystemWatts: @autoclosure () -> Double? = nil
+    ) -> Double? {
+        let telemetry = properties["PowerTelemetryData"] as? [String: Any]
+
+        if let systemLoad = signedRegistryInteger(telemetry?["SystemLoad"]) {
+            let watts = Double(systemLoad) / 1_000.0
+            if watts.isFinite, watts > 0.5, watts < 250.0 {
+                return watts
+            }
+        }
+
+        if let systemPowerIn = signedRegistryInteger(telemetry?["SystemPowerIn"]) {
+            let watts = Double(systemPowerIn) / 1_000.0
+            if watts.isFinite, watts > 0.5, watts < 250.0 {
+                return watts
+            }
+        }
+
+        if let voltage = (properties["Voltage"] as? NSNumber)?.doubleValue,
+           voltage.isFinite,
+           voltage > 0,
+           let amperage = signedRegistryInteger(properties["InstantAmperage"] ?? properties["Amperage"]),
+           amperage.magnitude <= 30_000 {
+            let watts = Double(amperage.magnitude) * voltage / 1_000_000.0
+            if watts.isFinite, watts > 0.05, watts < 250.0 {
+                return watts
+            }
+        }
+
+        if let batteryPower = signedRegistryInteger(telemetry?["BatteryPower"]) {
+            let watts = Double(batteryPower.magnitude) / 1_000.0
+            if watts.isFinite, watts > 0.05, watts < 250.0 {
+                return watts
+            }
+        }
+
+        if let fallbackWatts = smcSystemWatts(),
+           fallbackWatts.isFinite,
+           fallbackWatts > 0.5,
+           fallbackWatts < 250.0 {
+            return fallbackWatts
+        }
+
+        return nil
+    }
+
     /// IORegistry 可能把负电流/功耗作为 UInt64 two's complement 暴露，这里还原成真实有符号值。
-    private func signedRegistryInteger(_ value: Any?) -> Int64? {
+    nonisolated static func signedRegistryInteger(_ value: Any?) -> Int64? {
         guard let number = value as? NSNumber else { return nil }
         let signed = number.int64Value
         if signed < 0 {

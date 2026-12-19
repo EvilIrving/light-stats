@@ -5,42 +5,34 @@
 
 import CoreGraphics
 
-/// Sizing for the grid mode: one tile per window, as many columns as the screen takes before the
-/// tiles have to shrink, and never larger than the screen allows.
-///
-/// The two-level mode answers "how many cards fit in a row"; this answers "how many rows fit", and
-/// normally that is the whole difference between the modes — no overflow chip, nothing to scroll.
-///
-/// It stops being true at a window count no layout can fold: the tile has a readable minimum width
-/// and the card has a fixed aspect, so past a certain count the rows simply do not fit any display.
-/// The panel is then capped at `maximumScreenFraction` of the screen and the view scrolls inside it
-/// (`Metrics.isScrollable`), which is the one thing this mode may never do instead: grow taller
-/// than the screen, taking the selected tile with it off the visible area.
+/// Sizing and centered-row geometry for the full-window grid switcher.
 nonisolated enum AppSwitcherGridLayout {
 
-    static let spacing: CGFloat = AppSwitcherLayout.cardSpacing
-    static let padding: CGFloat = AppSwitcherLayout.panelPadding
-    static let maximumColumns = 6
-    static let preferredTileWidth: CGFloat = 208
-    /// Below this the title line and the picture stop being readable, so the panel grows columns
-    /// instead of shrinking further.
-    static let minimumTileWidth: CGFloat = 128
-    private static let tileAspect: CGFloat = 0.62
+    static let spacing: CGFloat = 14
+    static let padding: CGFloat = 18
+    static let headerHeight: CGFloat = 28
+    static let thumbnailInset: CGFloat = 6
+    static let maximumColumns = 5
+    static let preferredColumns = 4
+    static let preferredTileWidth: CGFloat = 256
+    /// Floor below which window titles and thumbnails lose legibility; past this the grid scrolls.
+    static let minimumTileWidth: CGFloat = 136
+    static let tileAspect: CGFloat = 0.60
+    static let screenMargin: CGFloat = 32
     private static let maximumScreenFraction: CGFloat = 0.9
 
     struct Metrics: Hashable {
         var columns: Int
         var tileSize: CGSize
         var panelSize: CGSize
-        /// The grid's own height before the panel caps it. Larger than `panelSize` means the rows do
-        /// not fit the screen and the view has to scroll.
+        /// Uncapped grid height before clamping to `maximumScreenFraction`.
         var contentHeight: CGFloat
 
         var contentWidth: CGFloat {
             max(panelSize.width - AppSwitcherGridLayout.padding * 2, 1)
         }
 
-        /// Whether the grid is taller than the panel it is drawn in — the only case that scrolls.
+        /// True only when rows exceed the screen cap and vertical scrolling is required.
         var isScrollable: Bool { contentHeight > panelSize.height + 0.5 }
     }
 
@@ -54,29 +46,22 @@ nonisolated enum AppSwitcherGridLayout {
         )
         let columnLimit = min(count, min(maximumColumns, columnsByWidth))
 
-        var columns = min(count, 4)
-        while columns < columnLimit, panelHeight(count: count, columns: columns, tileHeight: preferredTileHeight) > maxHeight {
+        var columns = min(count, min(preferredColumns, columnLimit))
+        while columns < columnLimit,
+              panelHeight(count: count, columns: columns, tileHeight: preferredTileHeight) > maxHeight {
             columns += 1
         }
 
-        let rows = rows(count: count, columns: columns)
-        let heightBudget = (maxHeight - padding * 2 - CGFloat(rows - 1) * spacing) / CGFloat(rows)
-        let titleHeight = AppSwitcherLayout.cardTitleHeight
-        let minimumHeight = minimumTileWidth * tileAspect + titleHeight
+        let rowCount = rows(count: count, columns: columns)
+        let heightBudget = (maxHeight - padding * 2 - CGFloat(rowCount - 1) * spacing) / CGFloat(rowCount)
+        let minimumHeight = minimumTileWidth * tileAspect + headerHeight
         let heightLimit = max(minimumHeight, min(preferredTileHeight, heightBudget))
 
         let widthBudget = (maxWidth - padding * 2 - CGFloat(columns - 1) * spacing) / CGFloat(columns)
-        let widthFromHeight = (heightLimit - titleHeight) / tileAspect
+        let widthFromHeight = (heightLimit - headerHeight) / tileAspect
         let tileWidth = max(min(preferredTileWidth, widthFromHeight, widthBudget), 0)
-        // The card draws its picture at this aspect above a fixed title line, so the height follows
-        // the width that was actually available. Taking the height budget alone would leave a narrow
-        // display with tiles taller than their own aspect — the same card, a different shape.
-        let tileHeight = tileWidth * tileAspect + titleHeight
+        let tileHeight = tileWidth * tileAspect + headerHeight
 
-        // The tile has a floor — a readable width — and the card has a fixed aspect, so the grid's
-        // height follows from the width and can outgrow any display. The panel is capped and the
-        // view scrolls; the alternative is a panel taller than the screen, whose selected tile is
-        // not where the user is looking.
         let contentHeight = panelHeight(count: count, columns: columns, tileHeight: tileHeight)
         let contentWidth = CGFloat(columns) * tileWidth + CGFloat(columns - 1) * spacing + padding * 2
 
@@ -88,8 +73,35 @@ nonisolated enum AppSwitcherGridLayout {
         )
     }
 
+    /// Splits `0..<windowCount` into row index ranges so incomplete trailing rows render centered.
+    static func rowRanges(windowCount: Int, columns: Int) -> [Range<Int>] {
+        let cols = max(columns, 1)
+        guard windowCount > 0 else { return [] }
+        var ranges: [Range<Int>] = []
+        var start = 0
+        while start < windowCount {
+            let end = min(start + cols, windowCount)
+            ranges.append(start..<end)
+            start = end
+        }
+        return ranges
+    }
+
+    /// Places the switcher centered horizontally and slightly above vertical center within `available`.
+    static func panelFrame(size: CGSize, available: CGRect) -> CGRect {
+        let x = available.midX - size.width / 2
+        let centred = available.minY + (available.height - size.height) / 2
+        let y = centred + available.height * 0.05
+        return CGRect(
+            x: min(max(x, available.minX), max(available.maxX - size.width, available.minX)),
+            y: min(max(y, available.minY), max(available.maxY - size.height, available.minY)),
+            width: size.width,
+            height: size.height
+        )
+    }
+
     private static var preferredTileHeight: CGFloat {
-        preferredTileWidth * tileAspect + AppSwitcherLayout.cardTitleHeight
+        preferredTileWidth * tileAspect + headerHeight
     }
 
     private static func rows(count: Int, columns: Int) -> Int {
@@ -97,7 +109,7 @@ nonisolated enum AppSwitcherGridLayout {
     }
 
     private static func panelHeight(count: Int, columns: Int, tileHeight: CGFloat) -> CGFloat {
-        let rows = rows(count: count, columns: columns)
-        return CGFloat(rows) * tileHeight + CGFloat(rows - 1) * spacing + padding * 2
+        let rowCount = rows(count: count, columns: columns)
+        return CGFloat(rowCount) * tileHeight + CGFloat(rowCount - 1) * spacing + padding * 2
     }
 }

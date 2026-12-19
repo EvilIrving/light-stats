@@ -25,11 +25,10 @@ actor MetricTrendStore {
 
     init(fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? fileManager.temporaryDirectory
-        fileURL = applicationSupport
-            .appendingPathComponent("Light Stats/History", isDirectory: true)
-            .appendingPathComponent("metric-trends-v1.json")
+        fileURL = AppRuntimeIdentity.applicationSupportDirectory(
+            subpath: "History",
+            fileManager: fileManager
+        ).appendingPathComponent("metric-trends-v1.json")
         encoder.dateEncodingStrategy = .millisecondsSince1970
         decoder.dateDecodingStrategy = .millisecondsSince1970
     }

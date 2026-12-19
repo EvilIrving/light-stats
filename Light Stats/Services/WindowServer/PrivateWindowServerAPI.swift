@@ -27,6 +27,7 @@
 //
 
 import AppKit
+import ApplicationServices
 import CoreGraphics
 import Foundation
 
@@ -51,10 +52,23 @@ nonisolated final class PrivateWindowServerAPI: @unchecked Sendable {
 
     // MARK: - Interface
 
+    /// Exact 1-to-1 `CGWindowID` of an Accessibility window element (`_AXUIElementGetWindow`),
+    /// avoiding title/geometry collisions when one application has multiple identically titled windows.
+    func windowID(of element: AXUIElement) -> CGWindowID? {
+        #if APP_STORE
+        return nil
+        #else
+        guard let axGetWindow else { return nil }
+        var resolved: CGWindowID = 0
+        guard axGetWindow(element, &resolved) == .success, resolved > 0 else { return nil }
+        return resolved
+        #endif
+    }
+
     /// Window ids that live on Spaces which are not currently showing.
     ///
-    /// Empty when the symbols are unavailable, which reads as "nothing is on another Space" and
-    /// leaves the public-API rule in charge.
+    /// Uses `orderedInWindowOptions` (`0x2`) so only open, mapped windows on other Spaces are
+    /// returned — never closed/ordered-out cached `NSWindow`s (such as dismissed splash screens).
     func windowIDsOnInactiveSpaces() -> Set<CGWindowID> {
         #if APP_STORE
         return []
@@ -64,7 +78,14 @@ nonisolated final class PrivateWindowServerAPI: @unchecked Sendable {
         guard !inactive.isEmpty else { return [] }
         var setTags = 0
         var clearTags = 0
-        guard let raw = copyWindows(connection, 0, inactive as CFArray, Self.allWindowOptions, &setTags, &clearTags) else {
+        guard let raw = copyWindows(
+            connection,
+            0,
+            inactive as CFArray,
+            Self.orderedInWindowOptions,
+            &setTags,
+            &clearTags
+        ) else {
             logger.debug("SLSCopyWindowsWithOptionsAndTags returned no windows")
             return []
         }
@@ -259,10 +280,13 @@ nonisolated final class PrivateWindowServerAPI: @unchecked Sendable {
     private typealias SetSpaceFrontProcessFn = @convention(c) (
         ConnectionID, UInt64, ProcessSerialNumber
     ) -> Int32
+    private typealias AXGetWindowFn = @convention(c) (
+        AXUIElement, UnsafeMutablePointer<CGWindowID>
+    ) -> AXError
 
-    /// Every window the Spaces hold, hidden and minimised ones included — "what is *in* this Space",
-    /// as opposed to "what is currently drawn in it".
-    private static let allWindowOptions = Int32(1 << 0 | 1 << 1 | 1 << 2)
+    /// Ordered-in (open/mapped) windows on the requested Spaces (`1 << 1`), excluding ordered-out
+    /// closed `NSWindow` caches that apps keep alive in process memory.
+    private static let orderedInWindowOptions = Int32(1 << 1)
     /// `ignoreGlobalClipShape | bestResolution | fullSize` — the combination that keeps a capture
     /// full-size under Stage Manager instead of clipped to its scaled tile.
     private static let captureOptions = UInt32(1 << 11 | 1 << 8 | 1 << 19)
@@ -277,6 +301,7 @@ nonisolated final class PrivateWindowServerAPI: @unchecked Sendable {
     private let setFrontProcess: SetFrontProcessFn?
     private let postEventRecord: PostEventRecordFn?
     private let setSpaceFrontProcess: SetSpaceFrontProcessFn?
+    private let axGetWindow: AXGetWindowFn?
 
     private init() {
         // `dlopen(nil)` is the global symbol table — AppKit already pulls SkyLight in — and it is a
@@ -304,6 +329,7 @@ nonisolated final class PrivateWindowServerAPI: @unchecked Sendable {
         setFrontProcess = resolve("_SLPSSetFrontProcessWithOptions", in: global, as: SetFrontProcessFn.self)
         postEventRecord = resolve("SLPSPostEventRecordTo", in: global, as: PostEventRecordFn.self)
         setSpaceFrontProcess = resolve("SLSSpaceSetFrontPSN", in: global, as: SetSpaceFrontProcessFn.self)
+        axGetWindow = resolve("_AXUIElementGetWindow", in: applicationServices, as: AXGetWindowFn.self)
         connection = mainConnectionID?()
 
         let missing = [

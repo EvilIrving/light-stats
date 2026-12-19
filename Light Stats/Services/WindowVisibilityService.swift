@@ -46,9 +46,8 @@ nonisolated final class WindowVisibilityService: @unchecked Sendable {
     }
 
     static var historyURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("Light Stats/WindowVisibility/hidden-applications.json")
+        AppRuntimeIdentity.applicationSupportDirectory(subpath: "WindowVisibility")
+            .appendingPathComponent("hidden-applications.json")
     }
 
     private let client: Client

@@ -17,25 +17,65 @@
 import Foundation
 
 nonisolated enum FinderMenuShared {
-    /// App Group 标识。Developer ID（非 MAS）分发下用 Team ID 前缀形式，前缀须等于
-    /// 实际签名团队。本项目签名团队是 QZZ878S3NS（Developer ID: TIANBAO DONG），
-    /// local-run.sh 与发布流程都用它。
-    static let appGroupID = "QZZ878S3NS.com.light-stats.shared"
 
-    /// 宿主注册的 CFMessagePort 本地端口名；扩展按此名做 remote 查找。前缀须落在
-    /// App Group 命名空间内，否则沙盒扩展无权查找该 mach 服务。
-    static let messagePortName = "QZZ878S3NS.com.light-stats.shared.findermenu"
+    struct ChannelEndpoints: Equatable, Sendable {
+        var isDevelopment: Bool
+        var appGroupID: String
+        var messagePortName: String
+        var hostBundleID: String
+        var extensionBundleID: String
+        var configChanged: Notification.Name
+        var deliveryFailed: Notification.Name
+    }
 
-    /// 宿主 App 的 bundle id，供扩展在宿主未运行时拉起它。
-    static let hostBundleID = "cain.com.light-stats"
+    static let productionHostBundleID = "cain.com.light-stats"
+    static let developmentHostBundleID = "cain.com.light-stats.dev"
 
-    /// FinderSync 扩展的 bundle id，供宿主用 pluginkit 查询其注册 / 启用状态。
-    static let extensionBundleID = "cain.com.light-stats.FinderMenuExtension"
+    static func endpoints(forBundleIdentifier bundleIdentifier: String?) -> ChannelEndpoints {
+        let isDev = bundleIdentifier == developmentHostBundleID
+            || (bundleIdentifier?.hasPrefix(developmentHostBundleID + ".") == true)
+        if isDev {
+            let group = "QZZ878S3NS.com.light-stats.dev.shared"
+            return ChannelEndpoints(
+                isDevelopment: true,
+                appGroupID: group,
+                messagePortName: "\(group).findermenu",
+                hostBundleID: developmentHostBundleID,
+                extensionBundleID: "\(developmentHostBundleID).FinderMenuExtension",
+                configChanged: Notification.Name("com.lightstats.dev.findermenu.configChanged"),
+                deliveryFailed: Notification.Name("com.lightstats.dev.findermenu.deliveryFailed")
+            )
+        }
+        let group = "QZZ878S3NS.com.light-stats.shared"
+        return ChannelEndpoints(
+            isDevelopment: false,
+            appGroupID: group,
+            messagePortName: "\(group).findermenu",
+            hostBundleID: productionHostBundleID,
+            extensionBundleID: "\(productionHostBundleID).FinderMenuExtension",
+            configChanged: Notification.Name("com.lightstats.findermenu.configChanged"),
+            deliveryFailed: Notification.Name("com.lightstats.findermenu.deliveryFailed")
+        )
+    }
 
-    /// 共享配置的 UserDefaults suite 名（与 App Group 同名）。
-    static let defaultsSuiteName = appGroupID
-    static let configChanged = Notification.Name("com.lightstats.findermenu.configChanged")
-    static let deliveryFailed = Notification.Name("com.lightstats.findermenu.deliveryFailed")
+    private static let activeEndpoints = endpoints(forBundleIdentifier: Bundle.main.bundleIdentifier)
+
+    /// App Group 标识；生产版与开发版各自使用独立命名空间，避免并排运行时互抢配置与端口。
+    static var appGroupID: String { activeEndpoints.appGroupID }
+
+    /// 宿主注册的 CFMessagePort 本地端口名；前缀落在当前通道的 App Group 命名空间内。
+    static var messagePortName: String { activeEndpoints.messagePortName }
+
+    /// 当前通道宿主 App 的 bundle id，供扩展在宿主未运行时精准拉起对应版本的宿主。
+    static var hostBundleID: String { activeEndpoints.hostBundleID }
+
+    /// 当前通道 FinderSync 扩展的 bundle id，供宿主通过 pluginkit 查询自身扩展状态。
+    static var extensionBundleID: String { activeEndpoints.extensionBundleID }
+
+    /// 共享配置的 UserDefaults suite 名（与当前通道 App Group 同名）。
+    static var defaultsSuiteName: String { appGroupID }
+    static var configChanged: Notification.Name { activeEndpoints.configChanged }
+    static var deliveryFailed: Notification.Name { activeEndpoints.deliveryFailed }
 
     private static let enabledKey = "findermenu.enabled"
     private static let configKey = "findermenu.config"

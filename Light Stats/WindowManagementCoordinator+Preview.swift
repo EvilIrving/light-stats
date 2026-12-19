@@ -2,20 +2,30 @@ import AppKit
 
 extension WindowManagementCoordinator {
 
+    private static var switcherThumbnailPixelWidth: CGFloat {
+        AppSwitcherGridLayout.preferredTileWidth * 2
+    }
+
     func configureWindowPreviewPipeline() {
+        focusedWindowObserver.onWindowFocusOrStructureChanged = { [weak self] _ in
+            self?.windowPreviewIndex.invalidate()
+        }
         windowPreviewIndex.onRefresh = { [weak self] groups in
+            let activeIDs = Set(groups.flatMap(\.windows).compactMap(\.windowID))
+            ApplicationActivationTracker.shared.pruneWindows(keeping: activeIDs)
             guard let self,
-                  SnapWindowPreviewPolicy.isActive(
-                      .thumbnails,
+                  SnapWindowPreviewPolicy.isAnySurfaceActive(
                       configuration: self.settings.windowSnap,
                       windowManagementEnabled: self.settings.windowManagementEnabled
                   ),
                   ScreenRecordingPermission.isGranted else { return }
-            let recent = ApplicationOrdering.mostRecentlyUsed(groups: groups, recency: ApplicationActivationTracker.shared.order)
-            let firstWindows = recent.compactMap { $0.windows.first }
-            let remaining = recent.flatMap { Array($0.windows.dropFirst()) }
-            let items = Array((firstWindows + remaining).prefix(6))
-            Task { await self.windowThumbnailService.prewarm(items, width: 320) }
+            let ordered = ApplicationOrdering.orderedWindows(
+                groups: groups,
+                recency: ApplicationActivationTracker.shared.order,
+                windowRecency: ApplicationActivationTracker.shared.windowOrder
+            )
+            let width = Self.switcherThumbnailPixelWidth
+            Task { await self.windowThumbnailService.prewarm(ordered, width: width) }
         }
         dockHoverMonitor.onHover = { [weak self] target in
             self?.presentDockPreview(for: target)
@@ -23,7 +33,7 @@ extension WindowManagementCoordinator {
         dockHoverMonitor.onWarm = { [weak self] target in
             guard let self,
                   SnapWindowPreviewPolicy.isActive(
-                      .thumbnails,
+                      .dockPreview,
                       configuration: self.settings.windowSnap,
                       windowManagementEnabled: self.settings.windowManagementEnabled
                   ),
@@ -31,7 +41,10 @@ extension WindowManagementCoordinator {
             Task { [weak self] in
                 guard let self,
                       let group = await self.windowPreviewIndex.loadGroup(for: target.processID) else { return }
-                await self.windowThumbnailService.prewarm(group.windows, width: 320)
+                await self.windowThumbnailService.prewarm(
+                    group.windows,
+                    width: DockPreviewLayout.preferredCardWidth * 2
+                )
             }
         }
         dockHoverMonitor.onExit = { [weak self] in
@@ -44,17 +57,20 @@ extension WindowManagementCoordinator {
         dockPreviewController.onSelect = { [weak self] item in
             guard let self else { return }
             self.lastExternalApplicationPID = item.processID
+            if let wid = item.windowID {
+                ApplicationActivationTracker.shared.recordWindow(wid)
+            }
             self.dockPreviewController.dismiss()
             AXCommandQueue.shared.async { _ = WindowListService.reveal(item) }
         }
 
         appSwitcherService.sessionProvider = {
             let groups = WindowPreviewIndex.shared.currentGroups()
-            let ordered = ApplicationOrdering.mostRecentlyUsed(
+            return AppSwitcherSession(
                 groups: groups,
-                recency: ApplicationActivationTracker.shared.order
+                recency: ApplicationActivationTracker.shared.order,
+                windowRecency: ApplicationActivationTracker.shared.windowOrder
             )
-            return AppSwitcherSession(groups: ordered)
         }
         appSwitcherService.onSessionChanged = { [weak self] session in
             guard let self else { return }
@@ -66,77 +82,119 @@ extension WindowManagementCoordinator {
             self.clearUnusedThumbnails()
             guard let window else { return }
             self.lastExternalApplicationPID = window.processID
+            if let wid = window.windowID {
+                ApplicationActivationTracker.shared.recordWindow(wid)
+            }
             AXCommandQueue.shared.async { _ = WindowListService.reveal(window) }
         }
-        appSwitcherController.onHover = { [weak self] target in
-            self?.appSwitcherService.hover(target)
+        appSwitcherService.onTrackpadSessionEndedExternally = { [weak self] in
+            self?.trackpadSwitcherService.resetActiveSession()
         }
-        appSwitcherController.onChoose = { [weak self] target in
-            self?.appSwitcherService.choose(target)
+        appSwitcherController.onHover = { [weak self] windowIndex in
+            self?.appSwitcherService.hover(windowIndex)
+        }
+        appSwitcherController.onChoose = { [weak self] windowIndex in
+            self?.appSwitcherService.choose(windowIndex)
         }
         appSwitcherController.onFrameChanged = { [weak self] frame in
             self?.appSwitcherService.setPanelFrame(frame)
+        }
+        appSwitcherController.onGridColumnsChanged = { [weak self] columns in
+            self?.appSwitcherService.setGridColumns(columns)
+        }
+        trackpadSwitcherService.onPrepareSession = { [weak self] in
+            self?.prepareSwitcherThumbnailsAheadOfHold()
         }
     }
 
     func syncWindowPreviewPipeline(_ configuration: SnapConfiguration) {
         let windowManagement = settings.windowManagementEnabled
-        let thumbnails = SnapWindowPreviewPolicy.isActive(
-            .thumbnails, configuration: configuration, windowManagementEnabled: windowManagement
-        )
         let dockPreview = SnapWindowPreviewPolicy.isActive(
             .dockPreview, configuration: configuration, windowManagementEnabled: windowManagement
         )
         let commandTab = SnapWindowPreviewPolicy.isActive(
             .commandTab, configuration: configuration, windowManagementEnabled: windowManagement
         )
+        let trackpadSwitcher = SnapWindowPreviewPolicy.isActive(
+            .trackpadSwitcher, configuration: configuration, windowManagementEnabled: windowManagement
+        )
+        let anySwitcherActive = commandTab || trackpadSwitcher
+        let anyPreviewActive = dockPreview || anySwitcherActive
 
         windowPreviewIndex.update(
             configuration: configuration,
-            enabled: dockPreview || commandTab
+            enabled: anyPreviewActive
         )
         dockPreviewController.update(
             configuration: configuration,
-            thumbnailService: windowThumbnailService
+            thumbnailService: anyPreviewActive ? windowThumbnailService : nil
         )
         appSwitcherController.update(
-            thumbnailService: windowThumbnailService,
-            configuration: configuration
+            thumbnailService: anyPreviewActive ? windowThumbnailService : nil
         )
-        appSwitcherService.setMode(configuration.switcherMode)
+        appSwitcherService.setCapturesCommandTab(commandTab)
 
-        if !thumbnails {
+        if !anyPreviewActive {
             Task { await windowThumbnailService.clearCache() }
         }
 
         if dockPreview {
-            if !dockHoverMonitor.isRunning {
-                _ = dockHoverMonitor.start()
-            }
+            if !dockHoverMonitor.isRunning { _ = dockHoverMonitor.start() }
         } else {
             dockHoverMonitor.stop()
             dockPreviewController.dismissImmediately()
         }
 
-        if commandTab {
-            if !appSwitcherService.isRunning {
-                _ = appSwitcherService.start()
-            }
+        if anySwitcherActive {
+            if !appSwitcherService.isRunning { _ = appSwitcherService.start() }
         } else {
             appSwitcherService.stop()
             appSwitcherController.dismissImmediately()
+        }
+
+        if trackpadSwitcher {
+            if !trackpadSwitcherService.isRunning { _ = trackpadSwitcherService.start() }
+        } else {
+            trackpadSwitcherService.stop()
+        }
+
+        if dockPreview || anySwitcherActive {
+            let targetPID = lastExternalApplicationPID ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+            focusedWindowObserver.observeFrontmostApplication(targetPID)
+        } else {
+            focusedWindowObserver.stop()
         }
     }
 
     func setWindowPreviewPipelineSuspended(_ suspended: Bool) {
         dockHoverMonitor.setSuspended(suspended)
         appSwitcherService.setSuspended(suspended)
+        trackpadSwitcherService.setSuspended(suspended)
     }
 
     func refreshWindowThumbnailAuthorization() {
         guard ScreenRecordingPermission.isGranted else { return }
         Task {
             await windowThumbnailService.notePermissionGranted()
+        }
+    }
+
+    private func prepareSwitcherThumbnailsAheadOfHold() {
+        let groups = windowPreviewIndex.currentGroups()
+        guard SnapWindowPreviewPolicy.isAnySurfaceActive(
+            configuration: settings.windowSnap,
+            windowManagementEnabled: settings.windowManagementEnabled
+        ),
+        ScreenRecordingPermission.isGranted else { return }
+
+        let ordered = ApplicationOrdering.orderedWindows(
+            groups: groups,
+            recency: ApplicationActivationTracker.shared.order,
+            windowRecency: ApplicationActivationTracker.shared.windowOrder
+        )
+        let width = Self.switcherThumbnailPixelWidth
+        Task {
+            await windowThumbnailService.prewarm(ordered, width: width, freshenLeadingCount: 3)
         }
     }
 

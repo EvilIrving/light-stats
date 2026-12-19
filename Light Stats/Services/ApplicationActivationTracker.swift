@@ -4,29 +4,36 @@
 //
 
 import AppKit
+import CoreGraphics
 import Foundation
 
-/// Records which applications the user has used, most recent first.
+/// Records which applications and individual windows the user has focused, most recent first.
 ///
-/// The switcher needs this order and `NSWorkspace` does not publish it: `runningApplications` is
-/// ordered by launch, not by use, so ordering by it would produce a switcher whose first Tab goes
-/// somewhere the user has not touched in hours.
-///
-/// Lock-protected rather than actor-isolated because the ⌘Tab event tap reads it from its own
-/// thread, inside the event callback, where hopping to the main actor is not an option.
+/// Lock-protected rather than actor-isolated because the switcher taps read it from their own
+/// threads, inside event callbacks, where hopping to the main actor is not an option.
 nonisolated final class ApplicationActivationTracker: @unchecked Sendable {
 
     static let shared = ApplicationActivationTracker()
 
     private let lock = NSLock()
     private var recency: [pid_t] = []
+    private var focusedWindowIDs: [CGWindowID] = []
     private let maximumEntries = 40
+    private let maximumWindowEntries = 80
 
     /// PIDs, most recently activated first.
     var order: [pid_t] {
         lock.lock()
         defer { lock.unlock() }
         return recency
+    }
+
+    /// Individual `CGWindowID`s, most recently focused first (covering intra-app `⌘~`, clicks,
+    /// and cross-Space window switches).
+    var windowOrder: [CGWindowID] {
+        lock.lock()
+        defer { lock.unlock() }
+        return focusedWindowIDs
     }
 
     private init() {}
@@ -38,6 +45,21 @@ nonisolated final class ApplicationActivationTracker: @unchecked Sendable {
         recency.insert(processID, at: 0)
         if recency.count > maximumEntries {
             recency.removeLast(recency.count - maximumEntries)
+        }
+        lock.unlock()
+    }
+
+    func recordWindow(_ windowID: CGWindowID) {
+        guard windowID > 0 else { return }
+        lock.lock()
+        if focusedWindowIDs.first == windowID {
+            lock.unlock()
+            return
+        }
+        focusedWindowIDs.removeAll { $0 == windowID }
+        focusedWindowIDs.insert(windowID, at: 0)
+        if focusedWindowIDs.count > maximumWindowEntries {
+            focusedWindowIDs.removeLast(focusedWindowIDs.count - maximumWindowEntries)
         }
         lock.unlock()
     }
@@ -64,10 +86,18 @@ nonisolated final class ApplicationActivationTracker: @unchecked Sendable {
         lock.unlock()
     }
 
+    func pruneWindows(keeping activeWindowIDs: Set<CGWindowID>) {
+        guard !activeWindowIDs.isEmpty else { return }
+        lock.lock()
+        focusedWindowIDs.removeAll { !activeWindowIDs.contains($0) }
+        lock.unlock()
+    }
+
     /// Test seam.
     func reset() {
         lock.lock()
         recency.removeAll()
+        focusedWindowIDs.removeAll()
         lock.unlock()
     }
 }

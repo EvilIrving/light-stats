@@ -149,10 +149,8 @@ extension DiagnosticLogService {
         let maximumBytes: UInt64
 
         static var production: Configuration {
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            return Configuration(
-                directory: base.appendingPathComponent("Light Stats/Diagnostics", isDirectory: true),
+            Configuration(
+                directory: AppRuntimeIdentity.applicationSupportDirectory(subpath: "Diagnostics"),
                 retentionDays: 7,
                 maximumBytes: 50 * 1_024 * 1_024
             )

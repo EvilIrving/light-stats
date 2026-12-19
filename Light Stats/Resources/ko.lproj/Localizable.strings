@@ -93,6 +93,7 @@
 "battery.state.discharging" = "배터리 사용";
 "battery.state.charged" = "충전 완료";
 "battery.state.acNotCharging" = "전원 연결됨";
+"battery.keepingAwake" = "잠자기 방지";
 
 // MARK: - Health
 "health.title" = "건강도";
@@ -275,7 +276,9 @@
 
 // MARK: - Permission Guide
 "permission.guide.pane.accessibility" = "손쉬운 사용";
+"permission.guide.pane.accessibility.macos27" = "시스템 및 앱 보호 기능 오버라이드";
 "permission.guide.pane.screenRecording" = "화면 기록";
+"permission.guide.pane.screenRecording.macos27" = "화면 및 시스템 오디오 녹음";
 "permission.guide.instruction.above" = "%@을(를) 위 목록으로 드래그하여 %@을(를) 허용하세요";
 "permission.guide.instruction.below" = "%@을(를) 아래 목록으로 드래그하여 %@을(를) 허용하세요";
 "permission.guide.instruction.beside" = "%@을(를) 오른쪽 목록으로 드래그하여 %@을(를) 허용하세요";
@@ -539,6 +542,7 @@
 // MARK: - Window management (permission)
 
 "settings.snap.permission.title" = "손쉬운 사용 권한 필요";
+"settings.snap.permission.title.macos27" = "‘시스템 및 앱 보호 기능 오버라이드’ 권한 필요";
 "settings.snap.permission.message" = "다른 앱의 창을 움직이려면 손쉬운 사용 권한이 필요합니다. 허용하면 단축키, 드래그 스냅, 아일랜드가 작동합니다.";
 
 // MARK: - Window management (visibility)
@@ -558,17 +562,13 @@
 // MARK: - Window previews
 
 "settings.snap.previews" = "윈도우 미리보기";
-"settings.snap.thumbnails" = "윈도우 썸네일";
-"settings.snap.thumbnails.hint" = "각 윈도우의 화면을 표시합니다. 화면 기록 권한이 필요하며, 없으면 제목과 아이콘만 표시합니다.";
 "settings.snap.dockPreview" = "Dock 호버 미리보기";
 "settings.snap.dockPreview.hint" = "Dock 아이콘에 포인터를 올리면 그 앱의 윈도우를 보여줍니다.";
 "settings.snap.commandTab" = "Cmd-Tab Plus";
-"settings.snap.commandTab.hint" = "시스템 앱 전환기를 윈도우 단위 전환기로 바꿉니다.";
+"settings.snap.commandTab.hint" = "시스템 앱 전환기를 전체 윈도우 그리드 전환기로 바꿉니다.";
 "settings.snap.commandTab.warning" = "켜져 있는 동안 ⌘Tab은 Light Stats가 처리하며 시스템 전환기는 나타나지 않습니다. 끄면 즉시 원래대로 돌아갑니다.";
-"settings.snap.switcherMode" = "전환기 레이아웃";
-"settings.snap.switcherMode.hint" = "앱을 먼저 고른 뒤 윈도우를 고르거나, 모든 윈도우를 하나의 그리드로 배치합니다.";
-"settings.snap.switcherMode.twoLevel" = "앱 + 윈도우";
-"settings.snap.switcherMode.grid" = "그리드";
+"settings.snap.trackpadSwitcher" = "트랙패드 윈도우 전환";
+"settings.snap.trackpadSwitcher.hint" = "세 손가락을 트랙패드에 올리고 잠시 멈춘 뒤 좌우로 쓸어 넘기고 떼면 선택한 윈도우로 전환합니다.";
 "settings.snap.screenRecording.needed" = "화면 기록 권한 필요";
 "settings.snap.screenRecording.denied" = "로컬 윈도우 썸네일 생성에만 사용됩니다. 화면 내용을 녹화, 저장 또는 업로드하지 않습니다.";
 "settings.snap.screenRecording.requiresRestart" = "Light Stats가 이 권한을 아직 인식하지 못했습니다. Light Stats를 재시작하면 캡처를 시작합니다.";
@@ -585,8 +585,6 @@
 "settings.labs.stage.debug" = "디버그";
 "settings.labs.stage.beta" = "베타";
 "settings.labs.stage.stable" = "안정";
-"settings.labs.flag.windowThumbnails" = "윈도우 썸네일";
-"settings.labs.flag.windowThumbnails.hint" = "윈도우 관리에서 로컬 윈도우 썸네일 캡처를 노출합니다.";
 "settings.labs.flag.commandTabSwitcher" = "Command-Tab 전환기";
 "settings.labs.flag.commandTabSwitcher.hint" = "사용자 지정 Command-Tab 앱 및 윈도우 전환기를 노출합니다.";
 "settings.labs.flag.dockHoverPreview" = "Dock 호버 미리보기";

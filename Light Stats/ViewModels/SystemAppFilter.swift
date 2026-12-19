@@ -11,7 +11,7 @@ import Foundation
 
 /// 系统应用观察名单（只有在此名单中的系统应用才会被统计显示）
 /// 支持精确匹配和通配符匹配（以 * 结尾）
-let systemAppWatchList: [String] = [
+nonisolated let systemAppWatchList: [String] = [
     // ===== 开发工具（推荐观察）=====
     "com.apple.dt.Xcode",                  // Xcode
     // "com.apple.dt.Instruments",            // Instruments
@@ -108,12 +108,12 @@ let systemAppWatchList: [String] = [
 // MARK: - Hidden Process / Bundle Rules
 
 /// 进程名包含以下任一项（不区分大小写）时不显示
-let hiddenProcessNameSubstrings: [String] = [
+nonisolated let hiddenProcessNameSubstrings: [String] = [
     "watchman",
 ]
 
 /// Bundle ID 包含以下任一项（不区分大小写）时不显示
-let hiddenBundleIdSubstrings: [String] = [
+nonisolated let hiddenBundleIdSubstrings: [String] = [
     "inputmethod",  // 输入法相关
 ]
 
@@ -122,7 +122,7 @@ let hiddenBundleIdSubstrings: [String] = [
 /// 检查系统应用是否在观察名单中
 /// - Parameter bundleId: Bundle ID
 /// - Returns: true 表示应该显示（在观察名单中），false 表示不显示
-func isSystemAppInWatchList(_ bundleId: String?) -> Bool {
+nonisolated func isSystemAppInWatchList(_ bundleId: String?) -> Bool {
     guard let bundleId = bundleId, !bundleId.isEmpty else { return false }
 
     // Bundle ID 在 macOS 上本就大小写不敏感，统一转小写比较，
@@ -152,7 +152,7 @@ func isSystemAppInWatchList(_ bundleId: String?) -> Bool {
 /// - kernel_task：默认不显示
 /// - Parameter bundleInfo: Bundle 信息
 /// - Parameter processName: 可选的进程名（用于过滤 kernel_task 等特殊进程）
-func shouldShowProcess(_ bundleInfo: ProcessBundleInfo, processName: String? = nil) -> Bool {
+nonisolated func shouldShowProcess(_ bundleInfo: ProcessBundleInfo, processName: String? = nil) -> Bool {
     // 过滤 kernel_task（内核任务）
     if let name = processName, name == "kernel_task" {
         return false

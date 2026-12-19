@@ -18,8 +18,7 @@ actor FinderMenuFileService {
     private let fileManager = FileManager.default
 
     init(libraryURL: URL? = nil, resourceURL: URL? = Bundle.main.resourceURL) {
-        self.libraryURL = libraryURL ?? URL.applicationSupportDirectory
-            .appendingPathComponent("Light Stats/Finder Templates", isDirectory: true)
+        self.libraryURL = libraryURL ?? AppRuntimeIdentity.applicationSupportDirectory(subpath: "Finder Templates")
         self.resourceURL = resourceURL
     }
 

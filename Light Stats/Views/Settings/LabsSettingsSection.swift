@@ -67,8 +67,6 @@ struct LabsSettingsSection: View {
 private extension FeatureFlag {
     var localizedTitle: String {
         switch self {
-        case .windowThumbnails:
-            return "settings.labs.flag.windowThumbnails".localized
         case .commandTabSwitcher:
             return "settings.labs.flag.commandTabSwitcher".localized
         case .dockHoverPreview:
@@ -82,8 +80,6 @@ private extension FeatureFlag {
 
     var localizedSubtitle: String {
         switch self {
-        case .windowThumbnails:
-            return "settings.labs.flag.windowThumbnails.hint".localized
         case .commandTabSwitcher:
             return "settings.labs.flag.commandTabSwitcher.hint".localized
         case .dockHoverPreview:

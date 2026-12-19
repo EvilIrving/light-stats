@@ -24,6 +24,7 @@ nonisolated struct MonitorSamplingPlan: Sendable, Equatable {
     var collectFan: Bool
     var collectBattery: Bool
     var includeBatterySystemHealth: Bool
+    var collectSleepBlockers: Bool
     var collectNetworkDetails: Bool
     var collectExitNode: Bool
 
@@ -113,6 +114,7 @@ nonisolated struct MonitorSamplingPlan: Sendable, Equatable {
         )
 
         let includeBatterySystemHealth = inputs.hasBatteryHardware && isOverviewVisible
+        let collectSleepBlockers = isOverviewVisible || initialProbe
         let collectNetworkDetails = isOverviewVisible || initialProbe
         let collectExitNode = isOverviewVisible && inputs.exitNodeDetectionEnabled
 
@@ -126,6 +128,7 @@ nonisolated struct MonitorSamplingPlan: Sendable, Equatable {
             collectFan: collectFan,
             collectBattery: collectBattery,
             includeBatterySystemHealth: includeBatterySystemHealth,
+            collectSleepBlockers: collectSleepBlockers,
             collectNetworkDetails: collectNetworkDetails,
             collectExitNode: collectExitNode
         )

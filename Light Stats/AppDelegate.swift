@@ -136,10 +136,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             onVisibilityChanged: { [weak self] isVisible in
                 self?.handlePopoverVisibilityChanged(isVisible)
             },
-            onPanelTeardown: { [weak monitor] in
+            onPanelTeardown: { [weak self, weak monitor] in
                 OpticalAssetStore.purge()
                 SVGIconLoader.shared.purge()
                 monitor?.clearPopoverOnlyState()
+                self?.appMemoryManager.purgePopoverState()
                 _ = malloc_zone_pressure_relief(nil, 0)
             }
         )
@@ -150,11 +151,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             AIUsageMonitor.shared.setPopoverVisible(true)
             monitor.setPopoverVisible(true)
             displayControlManager.setPanelVisible(true)
+            appMemoryManager.setActivePopoverTab(monitor.activePopoverTab)
+            appMemoryManager.setPopoverVisible(true)
         } else {
             AIUsageMonitor.shared.setPopoverVisible(false)
             monitor.setPopoverVisible(false)
             displayControlManager.setPanelVisible(false)
-            appMemoryManager.stopMonitoring()
+            appMemoryManager.setPopoverVisible(false)
         }
     }
 

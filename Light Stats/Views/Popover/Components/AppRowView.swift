@@ -320,6 +320,7 @@ struct AppCardView: View {
     private func ownerHeader(_ section: BackgroundOwnerSection) -> some View {
         HStack(spacing: 6) {
             Color.clear.frame(width: 8)
+            ProcessIconView(token: section.icon, size: 13)
             Text(section.name)
                 .font(theme.chromeStyle.compactValueFont)
                 .foregroundStyle(theme.inkSecondary)

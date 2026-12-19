@@ -9,65 +9,55 @@ import CoreGraphics
 import Foundation
 import OSLog
 
-/// The keys the switcher consumes.
-///
-/// A value type rather than raw key codes at each call site, so the mapping from a `CGEvent` to an
-/// intent is one small function that can be read at a glance.
+/// Keyboard intents recognized by the full-window grid switcher.
 nonisolated enum AppSwitcherKey: Equatable {
     case begin(backwards: Bool)
     case next
     case previous
-    case nextWindow
-    case previousWindow
+    case upRow
+    case downRow
+    case confirm
     case cancel
     /// Anything else: the switcher steps aside and the event continues to the application.
     case passthrough
 }
 
-protocol AppSwitcherControlling: AnyObject {
+/// How the active switcher session was opened.
+nonisolated enum AppSwitcherOrigin: String, Sendable {
+    case commandTab
+    case trackpad
+}
+
+nonisolated protocol AppSwitcherControlling: AnyObject {
     var isRunning: Bool { get }
-    /// The session moved; the controller draws it.
     var onSessionChanged: ((AppSwitcherSession) -> Void)? { get set }
-    /// The user released ⌘ (commit) or pressed Escape (cancel).
     var onSessionEnded: ((_ committed: WindowPreviewItem?) -> Void)? { get set }
+    /// Fired when keyboard or pointer ends a trackpad-initiated session so the trackpad tap resets.
+    var onTrackpadSessionEndedExternally: (() -> Void)? { get set }
+    var sessionProvider: (() -> AppSwitcherSession)? { get set }
     func start() -> Bool
     func stop()
     func setSuspended(_ suspended: Bool)
-    /// Which panel shape the next session uses. Set from the main thread when settings change.
-    func setMode(_ mode: AppSwitcherMode)
-    /// Supplies the applications and windows to switch between, on demand.
-    var sessionProvider: (() -> AppSwitcherSession)? { get set }
-    /// The pointer moved onto a row of the panel: make it the selection.
-    func hover(_ target: AppSwitcherPointerTarget)
-    /// The pointer clicked a row: select it and switch to it now.
-    func choose(_ target: AppSwitcherPointerTarget)
-    /// Where the panel is, in screen coordinates. The tap needs it to tell a click on the panel
-    /// from a click anywhere else.
+    func setCapturesCommandTab(_ enabled: Bool)
+    func setGridColumns(_ columns: Int)
+    func hover(_ windowIndex: Int)
+    func choose(_ windowIndex: Int)
     func setPanelFrame(_ frame: CGRect?)
+    func beginTrackpadSession() -> Bool
+    func stepTrackpadHorizontal(_ steps: Int) -> Bool
+    func stepTrackpadVertical(_ rowSteps: Int) -> Bool
+    func commitTrackpadSession()
+    func cancelTrackpadSession()
 }
 
-/// Which row of the switcher the pointer is on.
+/// Coordinates the full-window grid switcher session across keyboard (`⌘Tab`) and trackpad gestures.
 ///
-/// The application strip and the window strip are two levels of one session, so the pointer speaks
-/// the same vocabulary as the keyboard: pick one, or take it.
-nonisolated enum AppSwitcherPointerTarget: Equatable {
-    case application(Int)
-    case window(Int)
-}
-
-/// Replaces ⌘Tab with a window-level switcher.
-///
-/// **This is the one service in the app that takes a system gesture away from macOS**, and the whole
-/// design is shaped by that:
-///
-/// - the tap is **active** (`.defaultTap`), because the system switcher has to be suppressed — a
-///   listen-only tap would show our panel *and* the system's;
-/// - nothing is ever swallowed unless a session actually started. If the provider returns nothing,
-///   or the panel cannot be shown, the event is passed through and macOS' own switcher works
-///   normally. A switcher that eats ⌘Tab and then shows nothing is worse than not having one;
-/// - any key that is not part of the gesture cancels the session and is passed through, so ⌘Q while
-///   a session is open still quits the frontmost application instead of being silently dropped;
-/// - the tap is torn down the moment the feature is switched off, and `stop()` cancels any session.
+/// Safety invariants:
+/// - Never swallows `⌘Tab` when `capturesCommandTab` is off or when `sessionProvider` yields no windows;
+/// - Any unrelated key cancels an open session and passes straight through (so `⌘Q` still quits);
+/// - `Command` release commits only `⌘Tab`-initiated sessions; trackpad sessions commit on finger release,
+///   `Return`, or clicking a tile, and cancel on `Escape` or clicking outside the panel;
+/// - Never performs Accessibility queries or `@MainActor` hops synchronously inside the event tap.
 nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked Sendable {
 
     private let logger = AppLogger(category: "AppSwitcher")
@@ -75,9 +65,11 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     private var running = false
     private var suspended = false
+    private var capturesCommandTab = true
     private var disabledBySecureInput = false
-    private var session = AppSwitcherSession(groups: [])
-    private var switcherMode: AppSwitcherMode = .twoLevel
+    private var session = AppSwitcherSession(windows: [])
+    private var sessionOrigin: AppSwitcherOrigin = .commandTab
+    private var gridColumns = AppSwitcherGridLayout.preferredColumns
     private var deliveryRevision: UInt64 = 0
     private var tapGeneration: UInt64 = 0
     private var secureInputRecoveryToken: UInt64 = 0
@@ -92,6 +84,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     var onSessionChanged: ((AppSwitcherSession) -> Void)?
     var onSessionEnded: ((WindowPreviewItem?) -> Void)?
+    var onTrackpadSessionEndedExternally: (() -> Void)?
     var sessionProvider: (() -> AppSwitcherSession)?
 
     nonisolated var isRunning: Bool {
@@ -143,6 +136,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         disabledBySecureInput = false
         tapGeneration &+= 1
         let hadSession = session.isShowing
+        let origin = sessionOrigin
         session.cancel()
         let loop = tapRunLoop
         tapRunLoop = nil
@@ -151,6 +145,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         stateLock.unlock()
 
         if hadSession {
+            if origin == .trackpad { notifyTrackpadEndedExternally() }
             notifySessionEnded(nil)
         }
         if let loop {
@@ -159,20 +154,36 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         }
     }
 
-    nonisolated func setMode(_ mode: AppSwitcherMode) {
+    nonisolated func setCapturesCommandTab(_ enabled: Bool) {
         stateLock.lock()
-        switcherMode = mode
+        let shouldCancel = !enabled && session.isShowing && sessionOrigin == .commandTab
+        capturesCommandTab = enabled
+        if shouldCancel {
+            session.cancel()
+        }
+        stateLock.unlock()
+        if shouldCancel {
+            notifySessionEnded(nil)
+        }
+    }
+
+    nonisolated func setGridColumns(_ columns: Int) {
+        stateLock.lock()
+        gridColumns = max(columns, 1)
         stateLock.unlock()
     }
 
     nonisolated func setSuspended(_ suspended: Bool) {
         stateLock.lock()
         self.suspended = suspended
+        let hadSession = suspended && session.isShowing
+        let origin = sessionOrigin
         if suspended {
             session.cancel()
         }
         stateLock.unlock()
         if suspended {
+            if hadSession, origin == .trackpad { notifyTrackpadEndedExternally() }
             notifySessionEnded(nil)
         } else {
             requestTapRecovery()
@@ -187,59 +198,224 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         stateLock.unlock()
     }
 
-    /// 指针悬停即选中。和 Tab 走同一条会话变更路径，所以画出来的选中项永远只有一套。
-    func hover(_ target: AppSwitcherPointerTarget) {
-        guard mutateSession({ Self.apply(target, to: &$0) }) else { return }
+    func hover(_ windowIndex: Int) {
+        guard mutateSession({ $0.selectWindow(at: windowIndex) }) else { return }
         publishSession()
     }
 
-    /// 点下去就是提交：不再等 ⌘ 抬起。抬起时那一遍会在空会话上返回 nil，什么也不做。
-    func choose(_ target: AppSwitcherPointerTarget) {
+    func choose(_ windowIndex: Int) {
         stateLock.lock()
         guard running, !suspended, session.isShowing else { stateLock.unlock(); return }
-        Self.apply(target, to: &session)
+        let origin = sessionOrigin
+        _ = session.selectWindow(at: windowIndex)
         let chosen = session.commit()
         stateLock.unlock()
+        if origin == .trackpad { notifyTrackpadEndedExternally() }
         notifySessionEnded(chosen)
     }
 
-    /// 一次鼠标按下该不该被吞掉。
-    ///
-    /// 会话开着时鼠标是模态的：点在面板里放给面板处理（悬停、点击都靠它），点在面板外直接
-    /// 吃掉——否则那一下既落到了别的 App 上，又会和 ⌘ 抬起时的提交撞在一起。
     nonisolated static func swallowsClick(isShowing: Bool, panelFrame: CGRect?, point: CGPoint) -> Bool {
         guard isShowing, let panelFrame else { return false }
         return !panelFrame.contains(point)
     }
 
-    /// 指针目标和键盘走的是同一套会话变更：悬停选中、点击提交，都从这里进。
-    static func apply(_ target: AppSwitcherPointerTarget, to session: inout AppSwitcherSession) {
-        switch target {
-        case .application(let index):
-            // 已经选中的那个 App 不动：鼠标扫过它的图标，不该把已经选好的窗口重置回第一个。
-            guard index != session.groupIndex else { return }
-            session.selectGroup(at: index)
-        case .window(let index):
-            session.selectWindow(at: index)
+    // MARK: - Trackpad Session Entry Points
+
+    func beginTrackpadSession() -> Bool {
+        guard beginSession(backwards: false, origin: .trackpad) else { return false }
+        publishSession()
+        return true
+    }
+
+    func stepTrackpadHorizontal(_ steps: Int) -> Bool {
+        guard steps != 0 else { return false }
+        let moved = mutateSession { session in
+            session.advance(by: steps, wraps: false)
+        }
+        if moved { publishSession() }
+        return moved
+    }
+
+    func stepTrackpadVertical(_ rowSteps: Int) -> Bool {
+        guard rowSteps != 0 else { return false }
+        stateLock.lock()
+        guard running, !suspended, session.isShowing else { stateLock.unlock(); return false }
+        let cols = gridColumns
+        let moved = session.moveRow(by: rowSteps, columns: cols, wraps: false)
+        stateLock.unlock()
+        if moved { publishSession() }
+        return moved
+    }
+
+    func commitTrackpadSession() {
+        stateLock.lock()
+        guard session.isShowing, sessionOrigin == .trackpad else { stateLock.unlock(); return }
+        let chosen = session.commit()
+        stateLock.unlock()
+        notifySessionEnded(chosen)
+    }
+
+    func cancelTrackpadSession() {
+        stateLock.lock()
+        guard session.isShowing, sessionOrigin == .trackpad else { stateLock.unlock(); return }
+        session.cancel()
+        stateLock.unlock()
+        notifySessionEnded(nil)
+    }
+
+    // MARK: - Candidate & Session Mutation
+
+    func candidateSession(backwards: Bool, origin: AppSwitcherOrigin = .commandTab) -> AppSwitcherSession? {
+        guard let provider = sessionProvider else { return nil }
+        var candidate = provider()
+        guard !candidate.windows.isEmpty else { return nil }
+        candidate.selectInitialWindow(
+            backwards: backwards,
+            startsAtCurrentWindow: origin == .trackpad
+        )
+        guard candidate.selectedWindow != nil else { return nil }
+        return candidate
+    }
+
+    private func beginSession(backwards: Bool, origin: AppSwitcherOrigin) -> Bool {
+        guard let candidate = candidateSession(backwards: backwards, origin: origin) else { return false }
+
+        stateLock.lock()
+        guard running, !suspended else { stateLock.unlock(); return false }
+        session = candidate
+        sessionOrigin = origin
+        stateLock.unlock()
+
+        DiagnosticLogService.record(category: "appSwitcher", action: "switcherSession", fields: [
+            "origin": .publicValue(origin.rawValue),
+            "windows": .publicValue(String(candidate.windows.count))
+        ])
+        return true
+    }
+
+    private func mutateSession(_ update: (inout AppSwitcherSession) -> Bool) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        guard running, !suspended, session.isShowing else { return false }
+        return update(&session)
+    }
+
+    private func isCurrentDelivery(_ revision: UInt64) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return deliveryRevision == revision
+    }
+
+    private func publishSession() {
+        stateLock.lock()
+        let current = session
+        deliveryRevision &+= 1
+        let revision = deliveryRevision
+        stateLock.unlock()
+        Task { @MainActor [weak self] in
+            guard let self, self.isCurrentDelivery(revision) else { return }
+            self.onSessionChanged?(current)
         }
     }
 
-    // MARK: - Tap
+    private func commitFromKeyboard() {
+        stateLock.lock()
+        let origin = sessionOrigin
+        let window = session.commit()
+        stateLock.unlock()
+        if origin == .trackpad { notifyTrackpadEndedExternally() }
+        notifySessionEnded(window)
+    }
 
-    private func isRunning(generation: UInt64) -> Bool {
+    private func cancelFromInput() {
+        stateLock.lock()
+        let wasShowing = session.isShowing
+        let origin = sessionOrigin
+        session.cancel()
+        stateLock.unlock()
+        guard wasShowing else { return }
+        if origin == .trackpad { notifyTrackpadEndedExternally() }
+        notifySessionEnded(nil)
+    }
+
+    private func notifyTrackpadEndedExternally() {
+        Task { @MainActor [weak self] in
+            self?.onTrackpadSessionEndedExternally?()
+        }
+    }
+
+    private func notifySessionEnded(_ window: WindowPreviewItem?) {
+        stateLock.lock()
+        deliveryRevision &+= 1
+        let revision = deliveryRevision
+        stateLock.unlock()
+        Task { @MainActor [weak self] in
+            guard let self, self.isCurrentDelivery(revision) else { return }
+            self.onSessionEnded?(window)
+        }
+    }
+}
+
+// MARK: - Event Tap & Key Model
+
+nonisolated extension AppSwitcherService {
+
+    enum KeyCode {
+        static let returnKey: Int64 = 36
+        static let tab: Int64 = 48
+        static let escape: Int64 = 53
+        static let enterKey: Int64 = 76
+        static let leftArrow: Int64 = 123
+        static let rightArrow: Int64 = 124
+        static let downArrow: Int64 = 125
+        static let upArrow: Int64 = 126
+    }
+
+    static func intent(
+        keyCode: Int64,
+        flags: CGEventFlags,
+        isShowing: Bool,
+        origin: AppSwitcherOrigin = .commandTab,
+        capturesCommandTab: Bool = true
+    ) -> AppSwitcherKey {
+        let hasCommand = flags.contains(.maskCommand)
+        let hasShift = flags.contains(.maskShift)
+        let allowsBareNavigation = isShowing && origin == .trackpad
+
+        switch keyCode {
+        case KeyCode.tab:
+            if isShowing && (hasCommand || allowsBareNavigation) {
+                return hasShift ? .previous : .next
+            }
+            guard !isShowing, hasCommand, capturesCommandTab else { return .passthrough }
+            return .begin(backwards: hasShift)
+        case KeyCode.leftArrow:
+            return isShowing && (hasCommand || allowsBareNavigation) ? .previous : .passthrough
+        case KeyCode.rightArrow:
+            return isShowing && (hasCommand || allowsBareNavigation) ? .next : .passthrough
+        case KeyCode.upArrow:
+            return isShowing && (hasCommand || allowsBareNavigation) ? .upRow : .passthrough
+        case KeyCode.downArrow:
+            return isShowing && (hasCommand || allowsBareNavigation) ? .downRow : .passthrough
+        case KeyCode.returnKey, KeyCode.enterKey:
+            return isShowing ? .confirm : .passthrough
+        case KeyCode.escape:
+            return isShowing ? .cancel : .passthrough
+        default:
+            return .passthrough
+        }
+    }
+
+    fileprivate func isRunning(generation: UInt64) -> Bool {
         stateLock.lock(); defer { stateLock.unlock() }
         return running && tapGeneration == generation
     }
 
-    private func runTapLoop(generation: UInt64) {
+    fileprivate func runTapLoop(generation: UInt64) {
         var consecutiveFailures = 0
         var rapidRecreates = 0
         while isRunning(generation: generation) {
             guard let (tap, source) = makeTap() else {
                 consecutiveFailures += 1
-                if consecutiveFailures >= 3 {
-                    break
-                }
+                if consecutiveFailures >= 3 { break }
                 Thread.sleep(forTimeInterval: 0.2 * Double(consecutiveFailures))
                 continue
             }
@@ -295,12 +471,8 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         CFMachPortInvalidate(tap)
         stateLock.lock()
         if tapGeneration == generation {
-            if let current = tapRunLoop, CFEqual(current, runLoop) {
-                tapRunLoop = nil
-            }
-            if let currentTap = eventTap, CFEqual(currentTap, tap) {
-                eventTap = nil
-            }
+            if let current = tapRunLoop, CFEqual(current, runLoop) { tapRunLoop = nil }
+            if let currentTap = eventTap, CFEqual(currentTap, tap) { eventTap = nil }
         }
         stateLock.unlock()
     }
@@ -308,7 +480,6 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
     private func makeTap() -> (CFMachPort, CFRunLoopSource)? {
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.flagsChanged.rawValue)
-            // Mouse-down events so a session can be modal for the pointer as well as the keyboard.
             | (1 << CGEventType.leftMouseDown.rawValue)
             | (1 << CGEventType.rightMouseDown.rawValue)
             | (1 << CGEventType.otherMouseDown.rawValue)
@@ -317,14 +488,12 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
             guard let refcon else { return Unmanaged.passUnretained(event) }
             let service = Unmanaged<AppSwitcherService>.fromOpaque(refcon).takeUnretainedValue()
             let disposition = service.handle(type: type, event: event)
-            // The callback's contract: return the event to pass it on, `nil` to swallow it.
             return disposition == .swallow ? nil : Unmanaged.passUnretained(event)
         }
 
         guard let tap = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
-            // Active, not listen-only: suppressing the system switcher is the whole point.
             options: .defaultTap,
             eventsOfInterest: mask,
             callback: callback,
@@ -344,6 +513,98 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
     private enum Disposition { case pass, swallow }
 
+    private func handle(type: CGEventType, event: CGEvent) -> Disposition {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            handleTapDisabled(type: type)
+            return .pass
+        }
+
+        stateLock.lock()
+        let active = running && !suspended
+        let isShowing = session.isShowing
+        let origin = sessionOrigin
+        let commandTabOn = capturesCommandTab
+        let currentPanelFrame = panelFrame
+        let cols = gridColumns
+        stateLock.unlock()
+        guard active else { return .pass }
+
+        switch type {
+        case .keyDown:
+            return handleKeyDown(
+                event: event,
+                isShowing: isShowing,
+                origin: origin,
+                capturesCommandTab: commandTabOn,
+                columns: cols
+            )
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
+            guard Self.swallowsClick(isShowing: isShowing, panelFrame: currentPanelFrame, point: event.location) else {
+                return .pass
+            }
+            if origin == .trackpad {
+                cancelFromInput()
+            }
+            return .swallow
+        case .flagsChanged:
+            guard isShowing, origin == .commandTab, !event.flags.contains(.maskCommand) else { return .pass }
+            commitFromKeyboard()
+            return .pass
+        default:
+            return .pass
+        }
+    }
+
+    private func handleKeyDown(
+        event: CGEvent,
+        isShowing: Bool,
+        origin: AppSwitcherOrigin,
+        capturesCommandTab: Bool,
+        columns: Int
+    ) -> Disposition {
+        let key = Self.intent(
+            keyCode: event.getIntegerValueField(.keyboardEventKeycode),
+            flags: event.flags,
+            isShowing: isShowing,
+            origin: origin,
+            capturesCommandTab: capturesCommandTab
+        )
+
+        if case .passthrough = key {
+            if isShowing { cancelFromInput() }
+            return .pass
+        }
+
+        if case .begin(let backwards) = key {
+            guard !isShowing, beginSession(backwards: backwards, origin: .commandTab) else { return .pass }
+            publishSession()
+            return .swallow
+        }
+
+        guard isShowing else { return .pass }
+
+        switch key {
+        case .next:
+            _ = mutateSession { $0.advance(by: 1, wraps: true) }
+        case .previous:
+            _ = mutateSession { $0.advance(by: -1, wraps: true) }
+        case .upRow:
+            _ = mutateSession { $0.moveRow(by: -1, columns: columns, wraps: true) }
+        case .downRow:
+            _ = mutateSession { $0.moveRow(by: 1, columns: columns, wraps: true) }
+        case .confirm:
+            commitFromKeyboard()
+            return .swallow
+        case .cancel:
+            cancelFromInput()
+            return .swallow
+        case .begin, .passthrough:
+            return .pass
+        }
+        publishSession()
+        return .swallow
+    }
+
     private func handleTapDisabled(type: CGEventType) {
         stateLock.lock()
         let activeTap = running ? eventTap : nil
@@ -355,7 +616,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
             let shouldRecord = !disabledBySecureInput
             disabledBySecureInput = true
             stateLock.unlock()
-            cancelIfActive()
+            cancelFromInput()
             if shouldRecord {
                 EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: type)
             }
@@ -366,225 +627,9 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         CGEvent.tapEnable(tap: activeTap, enable: true)
         clearSecureInputRecoveryState()
         EventTapDiagnostics.recordDisabled(tap: "appSwitcher", type: type)
-        cancelIfActive()
+        cancelFromInput()
         if !CGEvent.tapIsEnabled(tap: activeTap) {
             CFRunLoopStop(CFRunLoopGetCurrent())
-        }
-    }
-
-    private func handle(type: CGEventType, event: CGEvent) -> Disposition {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            handleTapDisabled(type: type)
-            return .pass
-        }
-
-        stateLock.lock()
-        let isRunning = running
-        let isSuspended = suspended
-        let isShowing = session.isShowing
-        let currentPanelFrame = panelFrame
-        stateLock.unlock()
-        guard isRunning, !isSuspended else { return .pass }
-
-        switch type {
-        case .keyDown:
-            return handleKeyDown(event: event, isShowing: isShowing)
-        case .leftMouseDown, .rightMouseDown, .otherMouseDown:
-            return Self.swallowsClick(isShowing: isShowing, panelFrame: currentPanelFrame, point: event.location)
-                ? .swallow : .pass
-        case .flagsChanged:
-            // Command released: the gesture is over and the selection is committed.
-            guard isShowing, !event.flags.contains(.maskCommand) else { return .pass }
-            commit()
-            // Not swallowed: the flagsChanged event carries no action, and eating it would confuse
-            // anything else watching modifier state.
-            return .pass
-        default:
-            return .pass
-        }
-    }
-
-    private func handleKeyDown(event: CGEvent, isShowing: Bool) -> Disposition {
-        let key = Self.intent(
-            keyCode: event.getIntegerValueField(.keyboardEventKeycode),
-            flags: event.flags,
-            isShowing: isShowing
-        )
-
-        // Anything that is not part of the gesture ends the session and continues to the
-        // application — so ⌘Q while the switcher is open still quits instead of being dropped.
-        if case .passthrough = key {
-            if isShowing { cancel() }
-            return .pass
-        }
-
-        // Tab starts the session, and starting one is the only thing that may happen while none is
-        // open. If there is nothing to switch to, the event goes back to the system switcher rather
-        // than being swallowed into a panel that never appears.
-        if case .begin(let backwards) = key {
-            guard !isShowing, beginSession(backwards: backwards) else { return .pass }
-            publishSession()
-            return .swallow
-        }
-
-        guard isShowing else { return .pass }
-
-        switch key {
-        case .next:
-            mutateSession { $0.advance(by: 1) }
-        case .previous:
-            mutateSession { $0.advance(by: -1) }
-        case .nextWindow:
-            mutateSession { $0.moveWindow(by: 1) }
-        case .previousWindow:
-            mutateSession { $0.moveWindow(by: -1) }
-        case .cancel:
-            // Escape while the switcher is open must not reach the application — with ⌘ held it
-            // would otherwise be some other command.
-            cancel()
-            return .swallow
-        case .begin, .passthrough:
-            return .pass
-        }
-        publishSession()
-        return .swallow
-    }
-
-    /// The keys this switcher understands, by Carbon virtual key code.
-    enum KeyCode {
-        static let tab: Int64 = 48
-        static let escape: Int64 = 53
-        static let leftArrow: Int64 = 123
-        static let rightArrow: Int64 = 124
-        static let downArrow: Int64 = 125
-        static let upArrow: Int64 = 126
-    }
-
-    /// Maps a key event to an intent. Pure, so the whole key model is readable in one place.
-    static func intent(keyCode: Int64, flags: CGEventFlags, isShowing: Bool) -> AppSwitcherKey {
-        let hasCommand = flags.contains(.maskCommand)
-        let hasShift = flags.contains(.maskShift)
-
-        switch keyCode {
-        case KeyCode.tab:
-            return tabIntent(hasCommand: hasCommand, hasShift: hasShift, isShowing: isShowing)
-        case KeyCode.upArrow, KeyCode.leftArrow:
-            return hasCommand && isShowing ? .previousWindow : .passthrough
-        case KeyCode.downArrow, KeyCode.rightArrow:
-            return hasCommand && isShowing ? .nextWindow : .passthrough
-        case KeyCode.escape:
-            return isShowing ? .cancel : .passthrough
-        default:
-            // ⌘` walks the current application's windows on macOS; the switcher already puts every
-            // window one Tab away, so it is left to the system.
-            return .passthrough
-        }
-    }
-
-    /// Tab is the only key whose meaning depends on whether a session is already open: it starts one
-    /// when there is none, and moves the selection when there is.
-    private static func tabIntent(hasCommand: Bool, hasShift: Bool, isShowing: Bool) -> AppSwitcherKey {
-        guard hasCommand else { return .passthrough }
-        guard isShowing else { return .begin(backwards: hasShift) }
-        return hasShift ? .previous : .next
-    }
-
-    // MARK: - Session
-
-    /// The session a start would install, or `nil` when there is nothing to switch to.
-    ///
-    /// Not `private`: the provider hands back its own `AppSwitcherSession` (which is `.twoLevel` by
-    /// default), so what makes the user's choice reach the panel is this function overriding that
-    /// mode from `setMode`. A test cannot start a real session — that needs the event tap and its
-    /// Accessibility grant — so the decision itself is reachable from here.
-    func candidateSession(backwards: Bool) -> AppSwitcherSession? {
-        guard let provider = sessionProvider else { return nil }
-        let listed = provider()
-        guard !listed.flatWindows.isEmpty else { return nil }
-        stateLock.lock()
-        let mode = switcherMode
-        stateLock.unlock()
-        var candidate = listed.mode == mode
-            ? listed
-            : AppSwitcherSession(groups: listed.groups, mode: mode)
-        candidate.selectInitialGroup(backwards: backwards)
-        guard candidate.selectedWindow != nil else { return nil }
-        return candidate
-    }
-
-    private func beginSession(backwards: Bool) -> Bool {
-        guard let candidate = candidateSession(backwards: backwards) else { return false }
-
-        stateLock.lock()
-        guard running, !suspended else { stateLock.unlock(); return false }
-        session = candidate
-        stateLock.unlock()
-        // Which shape the panel was actually told to draw, and what it was told to draw it from —
-        // the one question a live report of "the wrong mode appeared" cannot answer any other way.
-        DiagnosticLogService.record(category: "appSwitcher", action: "switcherSession", fields: [
-            "mode": .publicValue(candidate.mode.rawValue),
-            "groups": .publicValue(String(candidate.groups.count)),
-            "flatWindows": .publicValue(String(candidate.flatWindows.count))
-        ])
-        return true
-    }
-
-    private func mutateSession(_ update: (inout AppSwitcherSession) -> Void) -> Bool {
-        stateLock.lock(); defer { stateLock.unlock() }
-        guard running, !suspended, session.isShowing else { return false }
-        update(&session)
-        return true
-    }
-
-    private func isCurrentDelivery(_ revision: UInt64) -> Bool {
-        stateLock.lock(); defer { stateLock.unlock() }
-        return deliveryRevision == revision
-    }
-
-    private func publishSession() {
-        stateLock.lock()
-        let current = session
-        deliveryRevision &+= 1
-        let revision = deliveryRevision
-        stateLock.unlock()
-        Task { @MainActor [weak self] in
-            guard let self, self.isCurrentDelivery(revision) else { return }
-            self.onSessionChanged?(current)
-        }
-    }
-
-    private func commit() {
-        stateLock.lock()
-        let window = session.commit()
-        stateLock.unlock()
-        notifySessionEnded(window)
-    }
-
-    private func cancel() {
-        stateLock.lock()
-        session.cancel()
-        stateLock.unlock()
-        notifySessionEnded(nil)
-    }
-
-    private func cancelIfActive() {
-        stateLock.lock()
-        let wasShowing = session.isShowing
-        session.cancel()
-        stateLock.unlock()
-        if wasShowing {
-            notifySessionEnded(nil)
-        }
-    }
-
-    private func notifySessionEnded(_ window: WindowPreviewItem?) {
-        stateLock.lock()
-        deliveryRevision &+= 1
-        let revision = deliveryRevision
-        stateLock.unlock()
-        Task { @MainActor [weak self] in
-            guard let self, self.isCurrentDelivery(revision) else { return }
-            self.onSessionEnded?(window)
         }
     }
 }
@@ -593,7 +638,7 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
 
 nonisolated extension AppSwitcherService {
 
-    private func registerForWakeNotifications() {
+    fileprivate func registerForWakeNotifications() {
         stateLock.lock()
         let alreadyRegistered = wakeObserver != nil
         stateLock.unlock()
@@ -637,7 +682,7 @@ nonisolated extension AppSwitcherService {
         }
     }
 
-    private func removeWakeObserver() {
+    fileprivate func removeWakeObserver() {
         stateLock.lock()
         let observer = wakeObserver
         wakeObserver = nil
@@ -655,7 +700,7 @@ nonisolated extension AppSwitcherService {
         }
     }
 
-    private func requestTapRecovery() {
+    fileprivate func requestTapRecovery() {
         stateLock.lock()
         let active = running
         let shouldRestart = !active && wakeObserver != nil
@@ -690,7 +735,7 @@ nonisolated extension AppSwitcherService {
         }
     }
 
-    private func scheduleSecureInputRecoveryIfNeeded() {
+    fileprivate func scheduleSecureInputRecoveryIfNeeded() {
         stateLock.lock()
         guard running, disabledBySecureInput, secureInputRecoveryTask == nil else {
             stateLock.unlock()
@@ -723,7 +768,7 @@ nonisolated extension AppSwitcherService {
         stateLock.unlock()
     }
 
-    private func clearSecureInputRecoveryState() {
+    fileprivate func clearSecureInputRecoveryState() {
         stateLock.lock()
         disabledBySecureInput = false
         let task = secureInputRecoveryTask

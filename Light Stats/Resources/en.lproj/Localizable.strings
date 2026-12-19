@@ -91,6 +91,7 @@
 "battery.state.discharging" = "On battery";
 "battery.state.charged" = "Charged";
 "battery.state.acNotCharging" = "Plugged in";
+"battery.keepingAwake" = "Keeping Awake";
 
 // MARK: - Health
 "health.title" = "Health";
@@ -273,7 +274,9 @@
 
 // MARK: - Permission Guide
 "permission.guide.pane.accessibility" = "Accessibility";
+"permission.guide.pane.accessibility.macos27" = "System & App Protection Override";
 "permission.guide.pane.screenRecording" = "Screen Recording";
+"permission.guide.pane.screenRecording.macos27" = "Screen & System Audio Recording";
 "permission.guide.instruction.above" = "Drag %@ to the list above to allow %@";
 "permission.guide.instruction.below" = "Drag %@ to the list below to allow %@";
 "permission.guide.instruction.beside" = "Drag %@ into the list on the right to allow %@";
@@ -537,6 +540,7 @@
 // MARK: - Window management (permission)
 
 "settings.snap.permission.title" = "Accessibility Access Needed";
+"settings.snap.permission.title.macos27" = "System & App Protection Override Needed";
 "settings.snap.permission.message" = "Moving another app's window needs Accessibility permission. Grant it and the shortcuts, drag snapping, and the island all start working.";
 
 // MARK: - Window management (visibility)
@@ -556,17 +560,13 @@
 // MARK: - Window previews
 
 "settings.snap.previews" = "Window Previews";
-"settings.snap.thumbnails" = "Window Thumbnails";
-"settings.snap.thumbnails.hint" = "Show each window's picture. Needs the Screen Recording permission; without it previews show titles and icons.";
 "settings.snap.dockPreview" = "Dock Hover Preview";
 "settings.snap.dockPreview.hint" = "Hover a Dock icon to see that app's windows.";
 "settings.snap.commandTab" = "Cmd-Tab Plus";
-"settings.snap.commandTab.hint" = "Replace the system app switcher with a window-level one.";
+"settings.snap.commandTab.hint" = "Replace the system app switcher with the full-window grid switcher.";
 "settings.snap.commandTab.warning" = "While this is on, Light Stats handles ⌘Tab and the system switcher no longer appears. Turning it off restores the system behaviour immediately.";
-"settings.snap.switcherMode" = "Switcher Layout";
-"settings.snap.switcherMode.hint" = "Pick an app, then a window — or lay every window out in one grid.";
-"settings.snap.switcherMode.twoLevel" = "App + Windows";
-"settings.snap.switcherMode.grid" = "Grid";
+"settings.snap.trackpadSwitcher" = "Trackpad Window Switcher";
+"settings.snap.trackpadSwitcher.hint" = "Rest three fingers on the trackpad to open the window grid, swipe to select, and lift to switch.";
 "settings.snap.screenRecording.needed" = "Screen Recording Access Needed";
 "settings.snap.screenRecording.denied" = "Used solely to generate window thumbnails locally. Never records, stores, or uploads screen content.";
 "settings.snap.screenRecording.requiresRestart" = "Light Stats has not detected this permission yet. Restart Light Stats to begin.";
@@ -583,8 +583,6 @@
 "settings.labs.stage.debug" = "Debug";
 "settings.labs.stage.beta" = "Beta";
 "settings.labs.stage.stable" = "Stable";
-"settings.labs.flag.windowThumbnails" = "Window Thumbnails";
-"settings.labs.flag.windowThumbnails.hint" = "Expose live window thumbnail capture in Window Management.";
 "settings.labs.flag.commandTabSwitcher" = "Command-Tab Switcher";
 "settings.labs.flag.commandTabSwitcher.hint" = "Expose the custom Command-Tab app and window switcher.";
 "settings.labs.flag.dockHoverPreview" = "Dock Hover Preview";

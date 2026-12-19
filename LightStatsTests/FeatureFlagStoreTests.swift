@@ -28,7 +28,7 @@ final class FeatureFlagStoreTests: XCTestCase {
     func testStoreDefaultsOverridesPersistenceAndReset() {
         let store = FeatureFlagStore(defaults: defaults)
         XCTAssertFalse(store.isEnabled(.dockHoverPreview))
-        XCTAssertTrue(store.isEnabled(.windowThumbnails))
+        XCTAssertTrue(store.isEnabled(.commandTabSwitcher))
         XCTAssertTrue(store.nonDefaultOverrides.isEmpty)
 
         store.setOverride(true, for: .dockHoverPreview)
@@ -50,14 +50,14 @@ final class FeatureFlagStoreTests: XCTestCase {
     }
 
     func testSnapWindowPreviewPolicyMapsEachSurfaceToFeatureFlag() {
-        XCTAssertEqual(SnapWindowPreviewPolicy.Surface.thumbnails.featureFlag, .windowThumbnails)
         XCTAssertEqual(SnapWindowPreviewPolicy.Surface.commandTab.featureFlag, .commandTabSwitcher)
+        XCTAssertEqual(SnapWindowPreviewPolicy.Surface.trackpadSwitcher.featureFlag, .commandTabSwitcher)
         XCTAssertEqual(SnapWindowPreviewPolicy.Surface.dockPreview.featureFlag, .dockHoverPreview)
     }
 
     func testReadOverridesSkipsDefaultMatchingValues() {
         defaults.set(true, forKey: FeatureFlag.dockHoverPreview.storageKey)
-        defaults.set(true, forKey: FeatureFlag.windowThumbnails.storageKey)
+        defaults.set(true, forKey: FeatureFlag.commandTabSwitcher.storageKey)
 
         let overrides = FeatureFlagStore.readOverrides(from: defaults)
         XCTAssertEqual(overrides, [.dockHoverPreview: true])

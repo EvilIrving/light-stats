@@ -20,6 +20,10 @@ struct ProcessDetailRowView: View {
         HStack(spacing: compact ? 6 : 8) {
             Color.clear.frame(width: indentation)
 
+            if showsInlineBadge {
+                ProcessIconView(token: entry.icon, size: 12)
+            }
+
             Text(entry.label)
                 .font(
                     compact
@@ -58,6 +62,15 @@ struct ProcessDetailRowView: View {
         "#\(entry.pid)  \(entry.detail)"
     }
 
+    private var showsInlineBadge: Bool {
+        switch entry.icon {
+        case .assetLogo, .monogram:
+            return true
+        case .appBundle, .systemSymbol:
+            return false
+        }
+    }
+
     private var memoryFormatted: String {
         guard let memoryBytes = entry.memoryBytes else { return "—" }
         return ByteFormatter.format(memoryBytes)
@@ -84,7 +97,8 @@ struct ProcessDetailRowView: View {
                 label: "node",
                 detail: "/Users/actor/.local/share/fnm/node-versions/v24.21.0/installation/bin/node",
                 memoryBytes: 256 * 1024 * 1024,
-                showsPID: true
+                showsPID: true,
+                icon: .monogram(text: "JS", palette: .node)
             ),
             indentation: 8,
             compact: true

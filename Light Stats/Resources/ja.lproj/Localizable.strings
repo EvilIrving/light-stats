@@ -93,6 +93,7 @@
 "battery.state.discharging" = "バッテリー駆動";
 "battery.state.charged" = "充電完了";
 "battery.state.acNotCharging" = "電源接続中";
+"battery.keepingAwake" = "スリープ抑止";
 
 // MARK: - Health
 "health.title" = "健康度";
@@ -275,7 +276,9 @@
 
 // MARK: - Permission Guide
 "permission.guide.pane.accessibility" = "アクセシビリティ";
+"permission.guide.pane.accessibility.macos27" = "システムとアプリの保護の上書き";
 "permission.guide.pane.screenRecording" = "画面収録";
+"permission.guide.pane.screenRecording.macos27" = "画面収録とシステムオーディオ録音";
 "permission.guide.instruction.above" = "%@ を上のリストにドラッグして%@を許可";
 "permission.guide.instruction.below" = "%@ を下のリストにドラッグして%@を許可";
 "permission.guide.instruction.beside" = "%@ を右のリストにドラッグして%@を許可";
@@ -539,6 +542,7 @@
 // MARK: - Window management (permission)
 
 "settings.snap.permission.title" = "アクセシビリティ権限が必要です";
+"settings.snap.permission.title.macos27" = "「システムとアプリの保護の上書き」の権限が必要です";
 "settings.snap.permission.message" = "他アプリのウインドウを動かすにはアクセシビリティ権限が必要です。許可するとショートカット、ドラッグ吸着、アイランドが使えます。";
 
 // MARK: - Window management (visibility)
@@ -558,17 +562,13 @@
 // MARK: - Window previews
 
 "settings.snap.previews" = "ウインドウプレビュー";
-"settings.snap.thumbnails" = "ウインドウのサムネイル";
-"settings.snap.thumbnails.hint" = "各ウインドウの画像を表示します。画面収録の権限が必要で、未許可のときはタイトルとアイコンを表示します。";
 "settings.snap.dockPreview" = "Dock ホバープレビュー";
 "settings.snap.dockPreview.hint" = "Dock のアイコンにポインタを合わせると、そのアプリのウインドウを表示します。";
 "settings.snap.commandTab" = "Cmd-Tab Plus";
-"settings.snap.commandTab.hint" = "システムのアプリ切替を、ウインドウ単位の切替に置き換えます。";
+"settings.snap.commandTab.hint" = "システムのアプリ切替を、全ウインドウのグリッド切替に置き換えます。";
 "settings.snap.commandTab.warning" = "オンの間は ⌘Tab を Light Stats が扱い、システムの切替は表示されません。オフにすると元に戻ります。";
-"settings.snap.switcherMode" = "切替レイアウト";
-"settings.snap.switcherMode.hint" = "アプリを選んでからウインドウを選ぶか、すべてのウインドウを 1 つのグリッドに並べます。";
-"settings.snap.switcherMode.twoLevel" = "アプリ + ウインドウ";
-"settings.snap.switcherMode.grid" = "グリッド";
+"settings.snap.trackpadSwitcher" = "トラックパッドでウインドウ切替";
+"settings.snap.trackpadSwitcher.hint" = "3本指をトラックパッドに置いて静止し、左右にスワイプして離すと選択したウインドウへ切り替えます。";
 "settings.snap.screenRecording.needed" = "画面収録の権限が必要です";
 "settings.snap.screenRecording.denied" = "ローカルでのウインドウサムネイル生成のみに使用されます。画面の録画や保存、送信は一切行いません。";
 "settings.snap.screenRecording.requiresRestart" = "Light Stats はこの権限をまだ認識していません。Light Stats を再起動すると開始できます。";
@@ -585,8 +585,6 @@
 "settings.labs.stage.debug" = "デバッグ";
 "settings.labs.stage.beta" = "ベータ";
 "settings.labs.stage.stable" = "安定版";
-"settings.labs.flag.windowThumbnails" = "ウインドウサムネイル";
-"settings.labs.flag.windowThumbnails.hint" = "ウインドウ管理でローカルのサムネイル取得を有効化します。";
 "settings.labs.flag.commandTabSwitcher" = "Command-Tab スイッチャー";
 "settings.labs.flag.commandTabSwitcher.hint" = "カスタム Command-Tab アプリ・ウインドウ切替パネルを有効化します。";
 "settings.labs.flag.dockHoverPreview" = "Dock ホバープレビュー";

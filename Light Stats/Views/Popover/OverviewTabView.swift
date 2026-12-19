@@ -155,6 +155,14 @@ struct OverviewTabView: View {
                         value: battery.temperature.map { settings.temperatureUnit.format($0) }
                     )
                 }
+
+                if let awakeText = SleepAssertionPolicy.summaryText(for: monitor.sleepBlockers) {
+                    MetaRow(
+                        icon: "moon.zzz",
+                        label: "battery.keepingAwake".localized,
+                        value: awakeText
+                    )
+                }
             }
         }
     }
@@ -164,7 +172,18 @@ struct OverviewTabView: View {
     /// System strip: temp | fan | disk when the machine has fans; temp | disk otherwise.
     private var thermalStrip: some View {
         PanelSection(title: "overview.system".localized) {
-            systemMetricsGrid
+            VStack(alignment: .leading, spacing: 8) {
+                systemMetricsGrid
+
+                if !monitor.hasBatteryHardware,
+                   let awakeText = SleepAssertionPolicy.summaryText(for: monitor.sleepBlockers) {
+                    MetaRow(
+                        icon: "moon.zzz",
+                        label: "battery.keepingAwake".localized,
+                        value: awakeText
+                    )
+                }
+            }
         }
     }
 
@@ -446,7 +465,9 @@ private struct ProcessRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
+            ProcessIconView(token: process.icon, size: 14)
+
             Text(process.name)
                 .font(theme.chromeStyle.bodyFont)
                 .foregroundStyle(theme.inkPrimary)

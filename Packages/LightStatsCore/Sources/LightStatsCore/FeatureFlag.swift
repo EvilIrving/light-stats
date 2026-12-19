@@ -12,7 +12,6 @@ public enum FeatureFlagStage: String, CaseIterable, Codable, Sendable {
 }
 
 public enum FeatureFlag: String, CaseIterable, Codable, Identifiable, Sendable {
-    case windowThumbnails
     case commandTabSwitcher
     case dockHoverPreview
     case coloredStatusBarNetwork
@@ -26,7 +25,7 @@ public enum FeatureFlag: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var stage: FeatureFlagStage {
         switch self {
-        case .windowThumbnails, .commandTabSwitcher:
+        case .commandTabSwitcher:
             return .stable
         case .dockHoverPreview, .coloredStatusBarNetwork, .permissionGuideDemo:
             return .experimental
@@ -35,7 +34,7 @@ public enum FeatureFlag: String, CaseIterable, Codable, Identifiable, Sendable {
 
     public var defaultEnabled: Bool {
         switch self {
-        case .windowThumbnails, .commandTabSwitcher:
+        case .commandTabSwitcher:
             return true
         case .dockHoverPreview, .coloredStatusBarNetwork, .permissionGuideDemo:
             return false
