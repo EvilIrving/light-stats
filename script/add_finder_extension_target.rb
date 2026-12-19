@@ -106,7 +106,14 @@ ext_settings = {
 
 ext_target.build_configurations.each do |config|
   config.build_settings.merge!(ext_settings)
-  config.build_settings['SWIFT_OPTIMIZATION_LEVEL'] = '-Onone' if config.name == 'Debug'
+  if config.name == 'Debug'
+    config.build_settings['SWIFT_OPTIMIZATION_LEVEL'] = '-Onone'
+    config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'cain.com.light-stats.dev.FinderMenuExtension'
+    config.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'FinderMenuExtension/FinderMenuExtension.dev.entitlements'
+    config.build_settings['EXTENSION_DISPLAY_NAME'] = 'Light Stats Dev Finder Menu'
+  else
+    config.build_settings['EXTENSION_DISPLAY_NAME'] = 'Light Stats Finder Menu'
+  end
 end
 
 # --- Groups + file references -----------------------------------------------

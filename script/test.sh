@@ -1,18 +1,15 @@
 #!/bin/bash
 # 跑单元测试（与 CI 的 quality gate 同款），跑完清掉本次构建留下的重复 Finder 扩展注册。
 #
-# 为什么需要后面那一步：`xcodebuild test` 会把 Debug 版 App 构建到 DerivedData 并作为
-# TEST_HOST 启动；它内嵌的 FinderMenuExtension.appex 带着同一个 bundle id，会被 pkd 注册。
-# 而 Debug 版的版本号取的是 pbxproj 里写死的 fallback（1.0.2），比本地 Release 包的
-# 1.0.0-dev 还高——于是系统里同时存在多份同名插件，Finder 右键菜单可能落到错误的那一份。
-# 本项目实际被这个坑过，所以测完必须剪掉。
+# Debug 测试宿主使用独立的开发通道标识（cain.com.light-stats.dev），不与 /Applications/Light Stats.app
+# 生产包共享 Bundle ID；当本机未安装 Mac Development 证书时自动以无签名构建执行单元测试。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PROJECT="Light Stats.xcodeproj"
 SCHEME="Light Stats"
-EXTENSION_ID="cain.com.light-stats.FinderMenuExtension"
-KEEP_PREFIX="/Applications/"
+PROD_EXTENSION_ID="cain.com.light-stats.FinderMenuExtension"
+DEV_EXTENSION_ID="cain.com.light-stats.dev.FinderMenuExtension"
 
 usage() {
     cat <<'EOF'
@@ -29,26 +26,39 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
     exit 0
 fi
 
-xcodebuild test -project "$PROJECT" -scheme "$SCHEME" -destination 'platform=macOS' "$@"
+SIGN_ARGS=()
+if ! security find-identity -v -p codesigning 2>/dev/null | grep -Eq 'Apple Development|Mac Developer'; then
+    SIGN_ARGS=(
+        "CODE_SIGNING_ALLOWED=NO"
+        "CODE_SIGNING_REQUIRED=NO"
+        "CODE_SIGN_IDENTITY="
+        "DEVELOPMENT_TEAM="
+    )
+fi
 
-# 只保留 /Applications 下那一份注册，其余同名副本一律注销。
+xcodebuild test \
+    -project "$PROJECT" \
+    -scheme "$SCHEME" \
+    -destination 'platform=macOS' \
+    "${SIGN_ARGS[@]}" \
+    "$@"
+
+# 只保留 /Applications 与 ~/Applications 下的正式/开发安装副本，DerivedData 临时副本一律注销。
 stale="$(
     pluginkit -m -A -D -v -p com.apple.FinderSync 2>/dev/null \
-        | grep "$EXTENSION_ID" \
+        | grep -E "${PROD_EXTENSION_ID}|${DEV_EXTENSION_ID}" \
         | awk -F'\t' '{print $NF}' \
-        | grep -v "^$KEEP_PREFIX" \
+        | grep -Ev "^(/Applications/|${HOME}/Applications/)" \
         || true
 )"
 
 if [ -z "$stale" ]; then
-    echo "✅ 插件注册干净：只有 ${KEEP_PREFIX} 下那一份"
+    echo "✅ 插件注册干净：无 DerivedData 临时副本残留"
     exit 0
 fi
 
 while IFS= read -r path; do
     [ -n "$path" ] || continue
-    echo "🧹 注销重复注册: $path"
+    echo "🧹 注销临时扩展注册: $path"
     pluginkit -r "$path" || true
 done <<< "$stale"
-
-pluginkit -m -A -D -v -i "$EXTENSION_ID" 2>/dev/null || true

@@ -6,7 +6,8 @@
 | 脚本 | 作用 |
 |------|------|
 | `build.sh` | 发布 DMG 构建（版本号来自 git tag；CI 在 `build.yml` / `release.yml` 中调用） |
-| `local-run.sh` | 本地测试用：构建与线上同构的签名 Release（同 Developer ID / entitlements / bundle id）→ 覆盖 `/Applications/Light Stats.app` → open。不打 DMG、不公证、不发版 |
+| `dev-run.sh` | 本地隔离开发包：构建 `Light Stats Dev.app`（`cain.com.light-stats.dev` + 独立 App Group/IPC/目录），用 `~/.config/light-stats-dev/` 持久本地证书签名并安装到 `/Applications/Light Stats Dev.app`，与生产版并排运行且跨重编保留 TCC 权限（支持 `--release`、`--no-launch`、`--sync-prod-prefs`） |
+| `local-run.sh` | 本地生产同构验证：需本机存在 Developer ID 证书，构建签名 Release 覆盖 `/Applications/Light Stats.app` |
 | `test.sh` | 跑 XCTest 单元测试，结束后自动注销 DerivedData 中重复注册的 `FinderMenuExtension.appex` |
 | `check.sh` | 本地质量门禁汇总：依次执行 `swiftlint lint --strict`、`validate_localization.sh` 与 `test.sh`（支持 `--lint-only`） |
 | `verify-footprint.py` | 对 `/Applications/Light Stats.app` 实测后台静默、打开浮层、关窗回收三态的 `footprint`、`heap` 活跃对象与 `top` CPU，校验 `KeyablePanel` 驻留与释放 |

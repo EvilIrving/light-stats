@@ -1,5 +1,32 @@
 # Project Memory
 
+## 实机验证统一使用本机正式版与 M5 Pro 传感器回退边界 · 2026-12-19 23:12 · Antigravity
+
+用户明确规定：本机一切实机构建与交互验证统一运行 `./script/local-run.sh`（Developer ID Release 签名，直接安装并启动 `/Applications/Light Stats.app`，复用已授予的生产版 TCC 与 Finder 扩展身份），不再使用 `./script/dev-run.sh` 或 `Light Stats Dev.app` 做验证（本条取代此前「本地开发版与生产同构包运行边界」中日常跑 `dev-run.sh` 的旧约定；单元测试仍走 `./script/test.sh`）。
+
+本机 M5 Pro 硬件采集实测结论与长期约束：
+1. **M4/M5 系芯片 CPU 温度回退（`HIDThermalSensorService` + `HIDThermalSensorPolicy`）**：M5 Pro 的 `AppleSMC` 对既有 13 个 `Tp*`/`Te*`/`Tf*` 温度键全部返回 `kSMCKeyNotFound`（`132`）。`SMCInfo.getCPUTemperatureProbe()` 在 SMC 无有效读数时回退到 `dlsym` 惰性解析的 `IOHIDEventSystemClient`（`PrimaryUsagePage: 0xff00, PrimaryUsage: 5`，事件类型 `15`、浮点字段 `15 << 16`，诊断原因码 `hidThermalRead`，复用持久会话与预筛服务句柄避免每轮重复 IPC 枚举）。白名单前缀严格限定为芯片核心热敏通道（`pmu tdie`、`pacc/eacc/soc/cpu mtr temp sensor`），剔除恒定 `51.82°C` 校准通道 `PMU tcal`、断连负值通道 `PMU tdev*`、SSD `NAND*` 与电池电量计温度。
+2. **接电源停充时的整机功耗（`PowerService.resolvePowerWatts` + SMC `PSTR`）**：开启 80% 充电上限（`acNotCharging`）或充满插电时，电芯电流 `InstantAmperage` 为 `0`，若按 `|InstantAmperage| × Voltage` 计算并接受 `>= 0` 会错误显示 `0.0W`。解析顺序固定为 `PowerTelemetryData["SystemLoad"]`（mW → W）→ `SystemPowerIn` → 非零电芯充放电功率（`> 0.05W`）→ `BatteryPower` → SMC `PSTR` 整机总功耗键。
+3. **`libIOReport.dylib` 非特权限制与可变字典陷阱**：M5 Pro 非 root 下 `Energy Model` 仅 `GPU Energy` 非零（`CPU Energy`、`ANE0`、`DRAM0` 恒为 `0`），不能替代 `SystemLoad` / `PSTR`；且 `IOReportChannelGetChannelName` 内部会向入参字典写入缓存键值，若把 `CFDictionary` 先桥接成 Swift `[String: Any]` 再传回 C 函数会触发不可变 `_SwiftDeferredNSDictionary` 异常崩溃。
+
+## 开发版与生产版双通道物理隔离及本地持久签名锚点 · 2026-12-19 03:42 · Antigravity
+
+macOS 的 TCC（辅助功能、屏幕录制、输入监控）以 `Bundle ID` 为主键校验签名 `csreq`，`pkd`（FinderSync 扩展）与 `CFMessagePort` 按扩展 ID 和 App Group 端口名全局互斥。开发版若与生产版共用 `cain.com.light-stats`，任何无 Developer ID 证书的构建或 Xcode Debug 运行都会冲掉 `/Applications/Light Stats.app` 已授予的生产版权限、导致系统权限列表出现同名重复项并使 Finder 扩展失效；而裸 ad-hoc（`codesign -s -`）签名会把 Designated Requirement 绑死在二进制 `cdhash` 上，每次改代码重编都会使开发版自身权限失效。
+
+全链路隔离与持久授权机制：
+1. **双通道身份完全隔离**：
+   - **生产通道（`Release` / `build.sh` / `local-run.sh`）**：`cain.com.light-stats`（显示名 `Light Stats`）、扩展 `cain.com.light-stats.FinderMenuExtension`、App Group `QZZ878S3NS.com.light-stats.shared`（`LightStats.entitlements` / `FinderMenuExtension.entitlements`）、数据目录 `Application Support/Light Stats`。
+   - **开发通道（`Debug` / `./script/dev-run.sh`）**：`cain.com.light-stats.dev`（显示名 `Light Stats Dev`，安装至 `/Applications/Light Stats Dev.app`）、扩展 `cain.com.light-stats.dev.FinderMenuExtension`、App Group `QZZ878S3NS.com.light-stats.dev.shared`（`LightStats.dev.entitlements` / `FinderMenuExtension.dev.entitlements`）、数据目录 `Application Support/Light Stats Dev`。`AppRuntimeIdentity` 与 `FinderMenuShared.endpoints` 根据进程 `Bundle.main.bundleIdentifier` 自动切换 App Group、Mach 端口名、分布式通知与日志子系统，两个版本可同时并排运行且互不干扰。
+2. **本机持久开发签名锚点（免 Apple 证书跨重编保权）**：`./script/dev-run.sh` 在 `~/.config/light-stats-dev/signing.keychain-db`（独立 keychain，不污染全局 `security list-keychains`，永不入库）首次生成并永久复用 10 年期代码签名证书 `Light Stats Dev Signing`。签名产物的 Designated Requirement 恒定为 `identifier "cain.com.light-stats.dev" and certificate leaf = H"<固定证书指纹>"`（不含 `cdhash`），首次在系统设置给 `Light Stats Dev` 授权后，后续无限次重编（含 `--release` 优化构建）均自动继承权限；进程重启按完整安装路径匹配，绝不杀死正在运行的生产版。
+
+## 全窗口居中网格切换器与触控板停顿切屏架构 · 2026-12-19 03:42 · Antigravity
+
+窗口切换器（`⌘Tab` 与触控板切屏共用）仅保留全窗口居中网格一种形态（`AppSwitcherGridLayout` + `AppSwitcherGridView` + `@Observable` `AppSwitcherPanelState`）：
+
+- **跨应用真实窗口叠放排序（`ApplicationOrdering.orderedWindows`）**：`WindowPreviewCatalog` 从 `WindowServerInventory.allWindows()` 注入全局从前到后 `zOrderRank`。当前前台焦点窗口固定在 `index 0`，其余非最小化窗口按真实跨应用 `zOrderRank` 排列（最小化窗口殿后），确保在多窗口应用与另一应用间往返时 `index 1` 始终是刚离开的那个跨应用窗口。
+- **零首帧闪烁与停顿期提前预热**：`WindowThumbnailService` 维护 `OSAllocatedUnfairLock` 保护的 `nonisolated` 同步读镜像（`cachedThumbnail`），`WindowThumbnailView` 首帧同步直读内存位图并以 Retina `2x` 渲染，后台刷新原地替换像素而不置 `nil`；触控板多指刚落板进入 `holding` 计时的第 `0ms` 即触发前 12 个窗口并发预热，面板弹出瞬间缩略图已就绪。
+- **原生多点触控流与按需事件吸收（`MultitouchTrackpadMonitor` + `TrackpadSwitcherService` + `TrackpadSwitcherGestureKernel`）**：WindowServer 在手指静止贴板时不派发 `CGEvent` `.gesture` 事件，且系统开启「三指拖移」时会把三指移动合成为 `leftMouseDown`/`leftMouseDragged` 并拉高全局左键状态。`MultitouchTrackpadMonitor` 通过 `dlsym` 惰性绑定 `MultitouchSupport.framework`（`96` 字节 `RawMTTouch` arm64 ABI，排除 Magic Mouse `familyID 112/113` 与 `majorAxis > 32` 掌根触点），平时零常驻 `CGEventTap` 直接收取 120 Hz 硬件触点；手指在 `holdRadius`（`3.2%` 板宽）内静止满内部配置的 `holdDuration`（默认 `0.35s`，手指数量固定 `3` 指且不在设置界面暴露指法或停顿参数）后，才在独立 `.userInteractive` 线程开启 `absorbTap`（成对吞掉会话内滚动与合成的三指拖移鼠标按下/抬起）并弹出网格。到点前一旦滑出静止半径即置入 `rejectedUntilLift` 直至抬手，日常三指拖移中途停顿不误触发；滑动阶段仅累加相邻两帧共有手指 ID 的增量位移，消除单指虚浮导致的重心跳格。
+
 ## 全量文案本土化与设计规范拆分 · 2026-10-11 · agent
 
 全工程面向用户（可见）与面向研发设计（非可见）的文案遵循自然本土化与无说教原则：
@@ -50,11 +77,9 @@ SuperGrok（`isUnifiedBillingUser: true`）通过 `GET https://cli-chat-proxy.gr
 
 面板默认锚定在菜单栏状态项下方。「输入设备 → 清理快捷键」使用 Carbon `RegisterEventHotKey`（默认 `⌃⌥⌘U`，可录制且必须含修饰键，默认关闭，无需辅助功能权限、不挂 `CGEventTap`）在当前鼠标指针处召唤同一块面板并切换到清理页；再按一次热键或点击面板外部即关闭。当面板处于指针锚点（`PanelAnchor.pointer`）时，点击菜单栏图标会将面板移回菜单栏图标下方而非直接关闭；已在图标下方时再次点击才关闭。位置由 `PanelPointerPlacement` 计算：顶边对齐指针、水平居中，并夹入当前屏幕 `visibleFrame`。
 
-## 本地运行必须覆盖 /Applications 生产签名包 · 2026-09-13 · grok
+## 本地开发版与生产同构包运行边界 · 2026-12-19 · Antigravity
 
-macOS 的辅助功能、输入监控、屏幕录制与 FinderSync 扩展（`pkd`）权限绑定的是「签名身份 + `/Applications/Light Stats.app` 路径」。直接运行 `DerivedData` 中的 Debug 或 `TEST_HOST` 包会被系统视为陌生副本，既触发重复授权又会污染 `pluginkit` 注册表。
-
-因此本地实机验证统一执行 `./script/local-run.sh`（内部以 Developer ID 签名构建 Release 包并覆盖 `/Applications/Light Stats.app` 后启动），缺少 Developer ID 证书时直接报错中止。单元测试统一执行 `./script/test.sh`（跑完自动清理非 `/Applications/` 的 `FinderMenuExtension.appex` 注册），严禁裸跑 `xcodebuild test`。面板调试截图统一通过 DEBUG 构建下按住 `⌥Option` 点击菜单栏图标（`DebugSnapshot`）导出。
+日常开发与实机交互验证统一运行 `./script/dev-run.sh`（独立安装 `/Applications/Light Stats Dev.app`，不触碰生产包进程与 TCC 权限）；仅在验证与线上 DMG 完全同构的 Developer ID 签名行为（且本机登录钥匙串已挂载 Developer ID 证书）时才运行 `./script/local-run.sh` 覆盖 `/Applications/Light Stats.app`。单元测试统一执行 `./script/test.sh`（无 Apple 证书时自动回退无签名 Debug 宿主，并在结束后清理非 `/Applications/` 与 `~/Applications/` 的临时 `FinderMenuExtension.appex` 注册），严禁裸跑 `xcodebuild test`。面板调试截图统一通过 DEBUG 构建下按住 `⌥Option` 点击菜单栏图标（`DebugSnapshot`）导出。
 
 ## 默认输入法只纠正切换后的短期漂移 · 2026-09-13 · grok
 

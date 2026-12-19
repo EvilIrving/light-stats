@@ -75,7 +75,10 @@ common = {
 
 test_target.build_configurations.each do |config|
   config.build_settings.merge!(common)
-  config.build_settings['SWIFT_OPTIMIZATION_LEVEL'] = '-Onone' if config.name == 'Debug'
+  if config.name == 'Debug'
+    config.build_settings['SWIFT_OPTIMIZATION_LEVEL'] = '-Onone'
+    config.build_settings['PRODUCT_BUNDLE_IDENTIFIER'] = 'cain.com.light-stats.dev.tests'
+  end
 end
 
 # --- Synchronized root group: auto-includes every file under LightStatsTests/

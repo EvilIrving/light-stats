@@ -16,7 +16,7 @@ macOS 14+ · Apple Silicon only (`ARCHS = arm64`) · Swift 5.9+ · SwiftUI + App
 - **AI usage providers, Keychain credential I/O, circuit breaker, or 5h window warmup** → read `docs/ai-usage-architecture.md`, `docs/ai-usage-providers.md`, and `docs/usage-warmup.md`.
 - **Packaging, Developer ID signing, notarization, Cloudflare R2 upload, self-update, CLI scripts, licensing, or test suite catalog** → read `docs/build-and-release.md`, `script/README.md`, `script/license-tool/README.md`, and `docs/releases/` (`v*.md` curated notes consumed by `script/gen-changelog.sh`; for Intel `x86_64` restoration, read `docs/intel-support.md`).
 - **Durable decisions, public docs & marketing facts** → read `PROJECT_MEMORY.md` (hard-won architectural decisions & constraints), `README.md` (`README.{zh,ja,ko}.md`), `CONTRIBUTING.md`, and `GROWTH.md`.
-- **Documentation governance:** Keep only active present-tense truths in repository Markdown. Integrate additions seamlessly (`seamless-blend`) and erase obsolete names, transition banners, before/after diffs, and deprecated notes without leaving deletion markers (`seamless-clean`); delete unneeded files outright. Every retained `.md` file must remain directly reachable from this routing table (or an index explicitly linked here).
+- **Documentation governance:** Keep only active present-tense truths in repository Markdown. Integrate additions seamlessly and erase obsolete names, transition banners, before/after diffs, and deprecated notes without leaving deletion markers; delete unneeded files outright. Every retained `.md` file must remain directly reachable from this routing table (or an index explicitly linked here).
 
 ---
 
@@ -156,7 +156,7 @@ Every user-facing string uses `String(localized:)` / `NSLocalizedString` and **m
 ./script/check.sh --lint-only    # Fast gate: SwiftLint (--strict) + localization validation only
 ./script/test.sh                 # Run all XCTests + prune duplicate DerivedData FinderSync registrations
 ./script/test.sh -only-testing:LightStatsTests/HealthScoreServiceTests
-./script/local-run.sh            # Developer ID Release → install /Applications/Light Stats.app → launch (keeps TCC!)
+./script/local-run.sh            # Primary live verification: Developer ID Release → /Applications/Light Stats.app → launch (keeps prod TCC; always verify here, not dev-run.sh)
 ./script/build.sh                # Build signed Release DMG (+ two-pass short-poll notarization when APPLE_API_* set)
 ```
 

@@ -104,6 +104,8 @@ Light Stats/
 ├── Models/                          # Pure Sendable data structs; one primary type per file; no logic or framework imports
 │   ├── CPUInfo.swift, GPUInfo.swift, DiskInfo.swift, NetworkInfo.swift, ProxyInfo.swift, BatteryInfo.swift
 │   ├── TopProcess.swift             # CPU ranking row (collector lives in Services)
+│   ├── ProcessIconToken.swift       # Process icon value token (.app bundle, asset logo, CLI monogram, SF Symbol)
+│   ├── SleepBlocker.swift           # Active IOPM sleep-preventing process snapshot
 │   ├── AppGroup.swift, CoreType.swift, MetricTrends.swift, HealthScore.swift
 │   ├── BackgroundOwnerSection.swift # Background row members grouped under their installed owner
 │   ├── AIProvider.swift             # 15 usage provider IDs; display names are localized keys
@@ -115,9 +117,9 @@ Light Stats/
 │   ├── PermissionPane.swift, PermissionGuideDockSide.swift, PermissionGuideFlight.swift
 │   └── WindowSnap* / Snap* / WindowVisibilityCommand / WindowPreviewItem # Complete value vocabulary for window management & previews
 ├── Services/                        # System data collection, pure policies, actors, Shape C event-tap lifecycles
-│   ├── PowerService.swift, SMCInfo.swift, CPUInfo.swift, GPUInfo.swift, MemoryInfo.swift, MemoryUsagePolicy.swift
+│   ├── PowerService.swift, SleepAssertionService.swift, SleepAssertionPolicy.swift, SMCInfo.swift, HIDThermalSensorService.swift, HIDThermalSensorPolicy.swift, CPUInfo.swift, GPUInfo.swift, MemoryInfo.swift, MemoryUsagePolicy.swift
 │   ├── DiskIOService.swift, PageRateService.swift, MonitorSamplingPlan.swift, HealthScoreService.swift
-│   ├── ProcessService.swift, ProcessSampler.swift, ProcessArgumentReader.swift, ProcessStats.swift
+│   ├── ProcessService.swift, ProcessSampler.swift, ProcessArgumentReader.swift, ProcessStats.swift, ProcessIconCatalog.swift
 │   ├── ProcessTerminationPolicy.swift, ChildProcessDisplayPolicy.swift, BackgroundOwnerPolicy.swift, LaunchdJobRegistry.swift
 │   ├── CleanupPinnedGroupPolicy.swift, CleanupDragPhysics.swift
 │   ├── FanRotationPolicy.swift, FanHardwarePolicy.swift, BatteryHardwarePolicy.swift, SceneAnimationPolicy.swift, ReduceMotionPreference.swift
@@ -134,7 +136,7 @@ Light Stats/
 │   ├── AccessibilityPermission.swift, ScreenRecordingPermission.swift
 │   ├── PermissionGuideGeometry.swift, SystemSettingsWindowTracker.swift, AppBundleDropSource.swift, TCCGrantWatcher.swift, TCCGrantSignal.swift, TCCGrantResult.swift, TCCGrantWatchState.swift
 │   ├── FinderMenuHostService.swift, FinderMenuFileService.swift, FinderMenuSystemService.swift, FinderMenuTerminalService.swift
-│   ├── Window* / Snap* / AXCommandQueue / ScreenGeometryProvider / Dock* / AppSwitcher* / ApplicationActivationTracker / DragShakeDetector / ShakeVisibilityPolicy / NativeWindowTilingService / SystemWindowTilingSetting
+│   ├── Window* / Snap* / SwitcherWindowPolicy / FocusedWindowObserver / AXCommandQueue / ScreenGeometryProvider / Dock* / AppSwitcher* / TrackpadSwitcher* / MultitouchTrackpadMonitor / ApplicationOrdering / ApplicationActivationTracker / DragShakeDetector / ShakeVisibilityPolicy / NativeWindowTilingService / SystemWindowTilingSetting
 │   ├── CLIBinaryResolver.swift, CursorSafeStorage.swift, {15 Provider}UsageService.swift
 │   ├── DisplayControl/              # Opt-in DDC hardware brightness (Apple Silicon IOKit/DisplayServices)
 │   └── AIUsage/                     # UsageProviding, UsageProviderRegistry, UsageHTTPClient, AIUsageCircuitBreakerPolicy, JSONValueReader, PTYProbe, KeychainCredentialReader/Writer, LocalAuthFileReader, UsageWarmupService
@@ -143,19 +145,19 @@ Light Stats/
 │   ├── SettingsManager.swift (+ +AIUsage, PopoverSettingsSlice, FeatureFlagStore)
 │   ├── AIUsageMonitor.swift, AIUsageCatalog.swift, AIUsageProviderRow.swift, AIUsageCredentialStore.swift, UsageWarmupManager.swift
 │   ├── AppMemoryManager.swift, AppMemoryGroupAccumulators.swift, CleanupDragController.swift, SystemAppFilter.swift
-│   ├── SnapIslandViewModel.swift, SystemWindowTilingSettings.swift
+│   ├── SnapIslandViewModel.swift, AppSwitcherPanelState.swift, SystemWindowTilingSettings.swift
 │   ├── LocalizationManager.swift, CleaningModeViewModel.swift
 │   ├── FindMouseCoordinator.swift, DefaultInputSourceCoordinator.swift, FinderMenuConfigStore.swift
 │   ├── DisplayControlManager.swift, DisplayWriteDebouncer.swift, PerformanceRecordingManager.swift
 │   ├── LicenseManager.swift, PermissionGuideCenter.swift, PermissionGuideCardState.swift, UpdateManager.swift
 ├── Views/                           # SwiftUI panels/settings; AppKit bridges for menu bar & floating overlays
 │   ├── StatusBar/                   # StatusBarView, FanAnimationLayer, StatusBarRunnerLayer, RunnerMetricMenuPickerView
-│   ├── Popover/                     # PopoverContentView, KeyablePanel, HitRetainingHostingView, OverviewTabView (+Helpers), CleanupTabView, DebugSnapshot, Components/
+│   ├── Popover/                     # PopoverContentView, KeyablePanel, HitRetainingHostingView, OverviewTabView (+Helpers), CleanupTabView, DebugSnapshot, Components/ (PanelChrome, AppRowView, ProcessDetailRowView, ProcessIconView)
 │   ├── Settings/                    # SettingsView + per-feature detail & section views, KeyComboRecorder
 │   ├── Theme/                       # ThemeDefinition, UITokens, ThemeLayout, ThemeChromeStyle, Background/ (Host, Router, Optical/, Scenes/)
 │   ├── Permission/                  # PermissionAlertCenter, PermissionGuideCardView, PermissionGuideWindow, DragAppIconView
 │   ├── WindowPreview/, DockPreview/, AppSwitcher/, SnapIsland/, CleaningMode/, Toast/, Update/, About/
-├── Utilities/                       # AXElementReader, PanelPointerPlacement, ByteFormatter, MetricHistory, SVGIcon, StandaloneBitmap, WindowSnapIconProvider, DeviceCapabilities, HealthReadoutPolicy
+├── Utilities/                       # AXElementReader, AppRuntimeIdentity, PanelPointerPlacement, ByteFormatter, MetricHistory, SVGIcon, StandaloneBitmap, WindowSnapIconProvider, DeviceCapabilities, HealthReadoutPolicy
 └── Resources/
     ├── Icons/                       # Metric SVG outlines (+ ATTRIBUTION.txt)
     ├── Cursors/                     # Presentation-cursor 48-frame sprite atlases (+ ATTRIBUTION-PresentationCursor.txt)

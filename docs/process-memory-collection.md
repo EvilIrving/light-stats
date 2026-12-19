@@ -42,7 +42,12 @@ is root-owned and setuid (`-rwsr-xr-x`). Direct libproc accounting calls from an
 user were denied for roughly 280 system/other-user processes. Replacing that channel
 with an unprivileged sampler would silently remove system processes from the ranking.
 The CPU service lives in `Services` rather than `Models` and is not mixed with a differently measured
-native CPU percentage.
+native CPU percentage. For the kept top-CPU rows, `ProcessIconCatalog` resolves `proc_pidpath`,
+outer `.app` bundles, developer CLI and AI-agent brand tokens, and responsible-process fallbacks
+into `ProcessIconToken` values rendered through `StandaloneBitmap.decodeBundleIcon` (`ProcessIconView`),
+without retaining `NSRunningApplication.icon` bitmaps. While Overview is visible, `SleepAssertionService`
+and `SleepAssertionPolicy` also read `IOPMCopyAssertionsByProcess` to summarize active display and
+system sleep blockers (`SleepBlocker`).
 
 `sysctl(KERN_PROC_PID)` is a fallback for identity/parentage, not an alternative source
 of physical footprint. No privileged helper, permission request or account change was added.
@@ -81,3 +86,5 @@ The local `sys/proc_info.h` defines `PROC_PIDTBSDINFO = 3` (136-byte BSD process
   reparented crash handlers, helper suffixes, parent-chain permissions, cycles, depth
   bounds, and embedded app/extension paths.
 - `MemoryUsagePolicyTests`: ownership-based totals, purgeable exclusion and bounded math.
+- `SleepAssertionAndProcessIconTests`: `IOPM` sleep-blocker filtering/deduplication, CLI and
+  `.app` `ProcessIconToken` resolution, and top-CPU output parsing.
