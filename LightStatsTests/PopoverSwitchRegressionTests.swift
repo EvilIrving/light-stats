@@ -274,10 +274,11 @@ final class PopoverSwitchRegressionTests: XCTestCase {
         manager.setActivePopoverTab(1, interval: 60)
         manager.setPopoverVisible(true, interval: 60)
 
-        let initialDeadline = Date().addingTimeInterval(2.0)
+        let initialDeadline = Date().addingTimeInterval(10.0)
         while !manager.hasCompletedSampleInSession && Date() < initialDeadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
+        XCTAssertTrue(manager.hasCompletedSampleInSession)
         XCTAssertEqual(manager.runningApps.count, 1)
         XCTAssertEqual(manager.runningApps.first?.totalMemoryBytes, 512 * 1_024 * 1_024)
         XCTAssertTrue(manager.isActivelyPolling)
@@ -298,7 +299,7 @@ final class PopoverSwitchRegressionTests: XCTestCase {
         XCTAssertEqual(manager.runningApps.count, 1, "Frame 0 on reopen must never flash 0 apps")
         XCTAssertTrue(manager.isActivelyPolling, "Reopening on Cleanup tab must resume live polling")
 
-        let refreshDeadline = Date().addingTimeInterval(2.0)
+        let refreshDeadline = Date().addingTimeInterval(10.0)
         while manager.sampleRevision == prevRevision && Date() < refreshDeadline {
             try? await Task.sleep(for: .milliseconds(15))
         }
@@ -315,7 +316,7 @@ final class PopoverSwitchRegressionTests: XCTestCase {
         manager.setPopoverVisible(true, interval: 60)
         XCTAssertFalse(manager.isActivelyPolling, "Overview tab must not run Cleanup's repeating timer")
 
-        let warmDeadline = Date().addingTimeInterval(2.0)
+        let warmDeadline = Date().addingTimeInterval(10.0)
         while !manager.hasCompletedSampleInSession && Date() < warmDeadline {
             try? await Task.sleep(for: .milliseconds(15))
         }

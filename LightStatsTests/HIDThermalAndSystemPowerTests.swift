@@ -53,10 +53,15 @@ final class HIDThermalAndSystemPowerTests: XCTestCase {
         XCTAssertEqual(accepted[1], 114.99, accuracy: 0.0001)
     }
 
-    func testLiveCPUTemperatureProbeReturnsPlausibleReadingOnAppleSiliconHost() async {
+    func testLiveCPUTemperatureProbeReturnsPlausibleReadingOnAppleSiliconHost() async throws {
         let probe = await Task.detached(priority: .userInitiated) {
             SMCInfo.getCPUTemperatureProbe()
         }.value
+
+        if probe.reasonCode == SMCInfo.TemperatureReason.connectionUnavailable,
+           Self.isVirtualizedOrCIHost() {
+            throw XCTSkip("Virtualized or CI host has no physical SMC/HID thermal sensors")
+        }
 
         let validReasons: Set<String> = [
             SMCInfo.TemperatureReason.keysRead,
@@ -76,6 +81,18 @@ final class HIDThermalAndSystemPowerTests: XCTestCase {
         if !probe.usedCachedValue {
             XCTAssertGreaterThan(probe.acceptedKeyCount, 0)
         }
+    }
+
+    private static func isVirtualizedOrCIHost() -> Bool {
+        if ProcessInfo.processInfo.environment["CI"] != nil {
+            return true
+        }
+        var value: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        if sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0, value == 1 {
+            return true
+        }
+        return false
     }
 
     func testPluggedIn80PercentHoldUsesSystemLoadInsteadOfZeroBatteryAmperage() {
