@@ -13,7 +13,7 @@ nonisolated struct TrackpadTouchSample: Equatable, Sendable {
     var isResting: Bool = false
 }
 
-/// Internal tuning constants for the 3-finger hold-and-swipe window switcher gesture.
+/// Internal tuning constants for the 3-finger hold-and-hover window switcher gesture.
 /// Kept in code rather than exposed in Settings UI.
 nonisolated struct TrackpadSwitcherConfiguration: Equatable, Sendable {
     var requiredFingers: Int = 3
@@ -21,15 +21,13 @@ nonisolated struct TrackpadSwitcherConfiguration: Equatable, Sendable {
     var holdDuration: TimeInterval = 0.35
     /// Maximum normalized per-finger drift allowed during the stationary pause (`~3.2%` pad).
     var holdRadius: CGFloat = 0.032
-    /// Normalized horizontal travel per window tile step (`~4.4%` of trackpad width).
-    var horizontalStep: CGFloat = 0.044
-    /// Normalized vertical travel per grid row step (`~6.8%` of trackpad height).
-    var verticalStep: CGFloat = 0.068
+    /// Minimum normalized pointer movement required to emit a `.pointer` update.
+    var pointerEpsilon: CGFloat = 0.001
 
     static let `default` = TrackpadSwitcherConfiguration()
 }
 
-/// Pure, deterministic state machine for the 3-finger pause-then-swipe window switcher gesture.
+/// Pure, deterministic state machine for the 3-finger pause-then-hover window switcher gesture.
 ///
 /// Flow:
 /// 1. `idle` → 3 fingers land on the trackpad (without a pre-existing single-finger physical drag):
@@ -40,10 +38,11 @@ nonisolated struct TrackpadSwitcherConfiguration: Equatable, Sendable {
 ///    before `holdDuration` elapses, cancels the hold (latching `rejectedUntilLift` on movement so
 ///    pausing mid-three-finger-drag never summons the switcher).
 /// 3. `holding` reaches `deadline` (via incoming hardware contact frame or backup hold timer):
-///    transitions to `switching` and returns `.activate`.
-/// 4. `switching` → accumulates incremental frame-to-frame centroid deltas across common finger IDs
-///    (preventing jumps if one finger briefly floats), emitting `.step(horizontal:verticalRows:)`
-///    with remainder preservation, and `.commit` once multi-finger contact releases (`<= 1`).
+///    transitions to `switching`, initializing the normalized pointer at the contact centroid, and
+///    returns `.activate`.
+/// 4. `switching` → applies incremental frame-to-frame centroid deltas across common finger IDs
+///    (preventing phantom jumps if one finger briefly floats), emitting `.pointer(normalized:)`
+///    clamped to `0...1`, and `.commit` once multi-finger contact releases (`<= 1`).
 nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
 
     enum Action: Equatable, Sendable {
@@ -51,7 +50,7 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
         case scheduleHold(deadline: TimeInterval)
         case cancelHold
         case activate
-        case step(horizontal: Int, verticalRows: Int)
+        case pointer(normalized: CGPoint)
         case commit
     }
 
@@ -59,7 +58,7 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
         case idle
         case holding(startedAt: TimeInterval, deadline: TimeInterval, anchors: [String: CGPoint])
         case rejectedUntilLift
-        case switching(previous: [String: CGPoint], accumulatedX: CGFloat, accumulatedY: CGFloat)
+        case switching(previous: [String: CGPoint], pointer: CGPoint)
     }
 
     var configuration: TrackpadSwitcherConfiguration
@@ -74,6 +73,11 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
     var isHolding: Bool {
         if case .holding = phase { return true }
         return false
+    }
+
+    var activePointer: CGPoint? {
+        if case .switching(_, let pointer) = phase { return pointer }
+        return nil
     }
 
     init(configuration: TrackpadSwitcherConfiguration = .default) {
@@ -121,13 +125,12 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
             }
             return .none
 
-        case let .switching(previous, accumulatedX, accumulatedY):
+        case let .switching(previous, pointer):
             return handleSwitching(
                 active: active,
                 count: count,
                 previous: previous,
-                accumulatedX: accumulatedX,
-                accumulatedY: accumulatedY
+                pointer: pointer
             )
         }
     }
@@ -137,7 +140,7 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
         guard case let .holding(_, deadline, anchors) = phase, now + 0.002 >= deadline else {
             return .none
         }
-        phase = .switching(previous: anchors, accumulatedX: 0, accumulatedY: 0)
+        phase = .switching(previous: anchors, pointer: Self.centroid(of: anchors))
         return .activate
     }
 
@@ -204,7 +207,7 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
 
         if now >= deadline {
             let currentPositions = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0.position) })
-            phase = .switching(previous: currentPositions, accumulatedX: 0, accumulatedY: 0)
+            phase = .switching(previous: currentPositions, pointer: Self.centroid(of: currentPositions))
             return .activate
         }
         phase = .holding(startedAt: startedAt, deadline: deadline, anchors: updatedAnchors)
@@ -215,8 +218,7 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
         active: [TrackpadTouchSample],
         count: Int,
         previous: [String: CGPoint],
-        accumulatedX: CGFloat,
-        accumulatedY: CGFloat
+        pointer: CGPoint
     ) -> Action {
         if count <= 1 {
             phase = .idle
@@ -236,34 +238,34 @@ nonisolated struct TrackpadSwitcherGestureKernel: Sendable {
 
         let currentPositions = Dictionary(uniqueKeysWithValues: active.map { ($0.id, $0.position) })
         guard commonCount > 0 else {
-            phase = .switching(previous: currentPositions, accumulatedX: accumulatedX, accumulatedY: accumulatedY)
+            phase = .switching(previous: currentPositions, pointer: pointer)
             return .none
         }
 
-        var nextX = accumulatedX + deltaXSum / commonCount
-        var nextY = accumulatedY + deltaYSum / commonCount
-        let hStep = configuration.horizontalStep
-        let vStep = configuration.verticalStep
-
-        var horizontalSteps = 0
-        var verticalRows = 0
-
-        if abs(nextX) >= hStep && abs(nextX) >= abs(nextY) * 0.85 {
-            horizontalSteps = Int((nextX / hStep).rounded(.towardZero))
-            nextX -= CGFloat(horizontalSteps) * hStep
-            nextY = 0
-        } else if abs(nextY) >= vStep && abs(nextY) > abs(nextX) * 1.25 {
-            let rawSteps = Int((nextY / vStep).rounded(.towardZero))
-            // Trackpad Y grows upward: pushing fingers up moves to the upper row (-1).
-            verticalRows = -rawSteps
-            nextY -= CGFloat(rawSteps) * vStep
-            nextX = 0
-        }
-
-        phase = .switching(previous: currentPositions, accumulatedX: nextX, accumulatedY: nextY)
-        if horizontalSteps != 0 || verticalRows != 0 {
-            return .step(horizontal: horizontalSteps, verticalRows: verticalRows)
+        let nextPointer = CGPoint(
+            x: min(max(pointer.x + deltaXSum / commonCount, 0), 1),
+            y: min(max(pointer.y + deltaYSum / commonCount, 0), 1)
+        )
+        phase = .switching(previous: currentPositions, pointer: nextPointer)
+        let moved = hypot(nextPointer.x - pointer.x, nextPointer.y - pointer.y)
+        if moved >= configuration.pointerEpsilon {
+            return .pointer(normalized: nextPointer)
         }
         return .none
+    }
+
+    private static func centroid(of positions: [String: CGPoint]) -> CGPoint {
+        guard !positions.isEmpty else { return CGPoint(x: 0.5, y: 0.5) }
+        var sumX: CGFloat = 0
+        var sumY: CGFloat = 0
+        for point in positions.values {
+            sumX += point.x
+            sumY += point.y
+        }
+        let count = CGFloat(positions.count)
+        return CGPoint(
+            x: min(max(sumX / count, 0), 1),
+            y: min(max(sumY / count, 0), 1)
+        )
     }
 }

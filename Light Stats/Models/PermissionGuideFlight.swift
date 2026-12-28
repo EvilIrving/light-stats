@@ -6,31 +6,31 @@
 import CoreGraphics
 
 /// The guide card's path from where the user clicked to the slot it docks into beside the System
-/// Settings window: two rectangles, a duration, and the height of the arc between them.
+/// Settings window: two rectangles, a duration, and a restrained lift between them.
 ///
-/// A value, and only a value — the sampling that turns it into frames, and the dock geometry that
-/// produces its destination, are `PermissionGuideGeometry` in Services. Nothing here draws or
-/// measures; a model is a snapshot, not a curve.
+/// Timing and shape follow GestureGuide's high-clarity rules: short crisp duration, minimal arc
+/// lift so the card conveys origin without crossing over System Settings content, and a unified
+/// critically damped settle curve sampled in `PermissionGuideGeometry`.
 ///
-/// **Coordinates are Cocoa screen points** (origin bottom-left, `y` up), matching every other
-/// `CGRect` in the permission guide: the flight exists for exactly one consumer, `NSWindow.setFrame`.
-/// The System Settings window arrives in Accessibility space and is flipped once, before it gets
-/// here, by `ScreenGeometryProvider`.
+/// **Coordinates are Cocoa screen points** (origin bottom-left, `y` up).
 nonisolated struct PermissionGuideFlight: Sendable, Equatable {
 
-    /// 780 ms out, 600 ms back. The reverse is quicker because it is an undo, not an arrival.
-    static let outwardDuration: TimeInterval = 0.78
-    static let reverseDuration: TimeInterval = 0.60
-    /// Under Reduce Motion. A shorter flight, not a jump: an instant one reads as a glitch.
-    static let reducedDuration: TimeInterval = 0.20
+    /// 460 ms out, 300 ms back. Short enough to orient the eye without competing with System Settings.
+    static let outwardDuration: TimeInterval = 0.46
+    static let reverseDuration: TimeInterval = 0.30
+    /// Under Reduce Motion: quick, quiet transition with minimal displacement.
+    static let reducedDuration: TimeInterval = 0.12
 
-    /// The look at both ends of the path.
+    /// Corner radius progression from compact button anchor to docked guide card.
     static let startCornerRadius: CGFloat = 12
-    static let endCornerRadius: CGFloat = 24
+    static let endCornerRadius: CGFloat = 20
 
-    /// Lift above the higher of the two endpoints. A straight line between a button and a panel over
-    /// the same window reads as a slide; the arc is what makes it read as a throw.
-    static let apexHeight: CGFloat = 160
+    /// Restrained lift above the higher endpoint (down from a dizzy 160 pt throw). Keeps spatial
+    /// continuity clear without throwing the card across the list it points to.
+    static let apexHeight: CGFloat = 48
+
+    /// Grounded shadow opacity at rest so the card never flickers from flat to floating.
+    static let restingShadowOpacity: Double = 0.35
 
     var startFrame: CGRect
     var endFrame: CGRect

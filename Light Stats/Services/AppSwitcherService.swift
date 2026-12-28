@@ -40,12 +40,12 @@ nonisolated protocol AppSwitcherControlling: AnyObject {
     func setSuspended(_ suspended: Bool)
     func setCapturesCommandTab(_ enabled: Bool)
     func setGridColumns(_ columns: Int)
+    func setPanelMetrics(_ metrics: AppSwitcherGridLayout.Metrics?)
     func hover(_ windowIndex: Int)
     func choose(_ windowIndex: Int)
     func setPanelFrame(_ frame: CGRect?)
     func beginTrackpadSession() -> Bool
-    func stepTrackpadHorizontal(_ steps: Int) -> Bool
-    func stepTrackpadVertical(_ rowSteps: Int) -> Bool
+    func hoverTrackpadPointer(normalized point: CGPoint) -> (moved: Bool, screenPoint: CGPoint?)
     func commitTrackpadSession()
     func cancelTrackpadSession()
 }
@@ -61,26 +61,28 @@ nonisolated protocol AppSwitcherControlling: AnyObject {
 nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked Sendable {
 
     private let logger = AppLogger(category: "AppSwitcher")
-    private let stateLock = NSLock()
+    let stateLock = NSLock()
 
-    private var running = false
+    var running = false
     private var suspended = false
     private var capturesCommandTab = true
-    private var disabledBySecureInput = false
+    var disabledBySecureInput = false
     private var session = AppSwitcherSession(windows: [])
     private var sessionOrigin: AppSwitcherOrigin = .commandTab
     private var gridColumns = AppSwitcherGridLayout.preferredColumns
     private var deliveryRevision: UInt64 = 0
     private var tapGeneration: UInt64 = 0
-    private var secureInputRecoveryToken: UInt64 = 0
+    var secureInputRecoveryToken: UInt64 = 0
 
-    private var tapRunLoop: CFRunLoop?
+    var tapRunLoop: CFRunLoop?
     private var tapThread: Thread?
-    private var eventTap: CFMachPort?
-    private var wakeObserver: NSObjectProtocol?
-    private var wakeRecoveryTask: Task<Void, Never>?
-    private var secureInputRecoveryTask: Task<Void, Never>?
+    var eventTap: CFMachPort?
+    var wakeObserver: NSObjectProtocol?
+    var wakeRecoveryTask: Task<Void, Never>?
+    var secureInputRecoveryTask: Task<Void, Never>?
     private var panelFrame: CGRect?
+    private var panelMetrics: AppSwitcherGridLayout.Metrics?
+    private var pendingTrackpadPointer: CGPoint?
 
     var onSessionChanged: ((AppSwitcherSession) -> Void)?
     var onSessionEnded: ((WindowPreviewItem?) -> Void)?
@@ -195,7 +197,34 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
     func setPanelFrame(_ frame: CGRect?) {
         stateLock.lock()
         panelFrame = frame
+        let pending = consumePendingTrackpadPointerLocked()
         stateLock.unlock()
+        applyPendingTrackpadPointer(pending)
+    }
+
+    func setPanelMetrics(_ metrics: AppSwitcherGridLayout.Metrics?) {
+        stateLock.lock()
+        panelMetrics = metrics
+        let pending = consumePendingTrackpadPointerLocked()
+        stateLock.unlock()
+        applyPendingTrackpadPointer(pending)
+    }
+
+    private func consumePendingTrackpadPointerLocked() -> CGPoint? {
+        guard panelFrame != nil, panelMetrics != nil,
+              let pending = pendingTrackpadPointer,
+              session.isShowing, sessionOrigin == .trackpad else {
+            return nil
+        }
+        pendingTrackpadPointer = nil
+        return pending
+    }
+
+    private func applyPendingTrackpadPointer(_ pending: CGPoint?) {
+        guard let pending else { return }
+        if let screenPoint = hoverTrackpadPointer(normalized: pending).screenPoint {
+            CGWarpMouseCursorPosition(screenPoint)
+        }
     }
 
     func hover(_ windowIndex: Int) {
@@ -227,24 +256,30 @@ nonisolated final class AppSwitcherService: AppSwitcherControlling, @unchecked S
         return true
     }
 
-    func stepTrackpadHorizontal(_ steps: Int) -> Bool {
-        guard steps != 0 else { return false }
-        let moved = mutateSession { session in
-            session.advance(by: steps, wraps: false)
-        }
-        if moved { publishSession() }
-        return moved
-    }
-
-    func stepTrackpadVertical(_ rowSteps: Int) -> Bool {
-        guard rowSteps != 0 else { return false }
+    func hoverTrackpadPointer(normalized point: CGPoint) -> (moved: Bool, screenPoint: CGPoint?) {
+        let fraction = AppSwitcherGridLayout.panelFraction(forTrackpad: point)
         stateLock.lock()
-        guard running, !suspended, session.isShowing else { stateLock.unlock(); return false }
-        let cols = gridColumns
-        let moved = session.moveRow(by: rowSteps, columns: cols, wraps: false)
+        guard running, !suspended, session.isShowing, sessionOrigin == .trackpad else {
+            stateLock.unlock()
+            return (false, nil)
+        }
+        guard let metrics = panelMetrics else {
+            pendingTrackpadPointer = point
+            stateLock.unlock()
+            return (false, nil)
+        }
+        let screenPoint = panelFrame.map { AppSwitcherGridLayout.screenPoint(forPanelFraction: fraction, in: $0) }
+        var moved = false
+        if let index = AppSwitcherGridLayout.tileIndex(
+            atPanelFraction: fraction,
+            windowCount: session.windows.count,
+            metrics: metrics
+        ) {
+            moved = session.selectWindow(at: index)
+        }
         stateLock.unlock()
         if moved { publishSession() }
-        return moved
+        return (moved, screenPoint)
     }
 
     func commitTrackpadSession() {
@@ -631,150 +666,5 @@ nonisolated extension AppSwitcherService {
         if !CGEvent.tapIsEnabled(tap: activeTap) {
             CFRunLoopStop(CFRunLoopGetCurrent())
         }
-    }
-}
-
-// MARK: - Wake & Recovery
-
-nonisolated extension AppSwitcherService {
-
-    fileprivate func registerForWakeNotifications() {
-        stateLock.lock()
-        let alreadyRegistered = wakeObserver != nil
-        stateLock.unlock()
-        guard !alreadyRegistered else { return }
-
-        let observer = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.handleSystemWake()
-        }
-
-        stateLock.lock()
-        if running && wakeObserver == nil {
-            wakeObserver = observer
-            stateLock.unlock()
-        } else {
-            stateLock.unlock()
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-        }
-    }
-
-    private func handleSystemWake() {
-        requestTapRecovery()
-        let task = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1))
-            guard !Task.isCancelled else { return }
-            self?.requestTapRecovery()
-        }
-        stateLock.lock()
-        let previous = wakeRecoveryTask
-        let shouldKeep = wakeObserver != nil
-        if shouldKeep {
-            wakeRecoveryTask = task
-        }
-        stateLock.unlock()
-        previous?.cancel()
-        if !shouldKeep {
-            task.cancel()
-        }
-    }
-
-    fileprivate func removeWakeObserver() {
-        stateLock.lock()
-        let observer = wakeObserver
-        wakeObserver = nil
-        let wakeTask = wakeRecoveryTask
-        wakeRecoveryTask = nil
-        let secureTask = secureInputRecoveryTask
-        secureInputRecoveryTask = nil
-        secureInputRecoveryToken &+= 1
-        stateLock.unlock()
-
-        wakeTask?.cancel()
-        secureTask?.cancel()
-        if let observer {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-        }
-    }
-
-    fileprivate func requestTapRecovery() {
-        stateLock.lock()
-        let active = running
-        let shouldRestart = !active && wakeObserver != nil
-        let loop = active ? tapRunLoop : nil
-        stateLock.unlock()
-
-        if shouldRestart {
-            _ = start()
-            return
-        }
-        guard let loop else { return }
-
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [weak self] in
-            self?.reEnableIfNeeded()
-        }
-        CFRunLoopWakeUp(loop)
-    }
-
-    private func reEnableIfNeeded() {
-        stateLock.lock()
-        let tap = running ? eventTap : nil
-        stateLock.unlock()
-        guard let tap else { return }
-        guard !IsSecureEventInputEnabled() else { return }
-
-        clearSecureInputRecoveryState()
-
-        guard !CGEvent.tapIsEnabled(tap: tap) else { return }
-        CGEvent.tapEnable(tap: tap, enable: true)
-        if !CGEvent.tapIsEnabled(tap: tap) {
-            CFRunLoopStop(CFRunLoopGetCurrent())
-        }
-    }
-
-    fileprivate func scheduleSecureInputRecoveryIfNeeded() {
-        stateLock.lock()
-        guard running, disabledBySecureInput, secureInputRecoveryTask == nil else {
-            stateLock.unlock()
-            return
-        }
-        secureInputRecoveryToken &+= 1
-        let token = secureInputRecoveryToken
-        secureInputRecoveryTask = Task { [weak self] in
-            defer { self?.clearSecureInputRecoveryTask(token: token) }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                guard !Task.isCancelled, let self, self.isWaitingOnSecureInput else { return }
-                guard !IsSecureEventInputEnabled() else { continue }
-                self.requestTapRecovery()
-            }
-        }
-        stateLock.unlock()
-    }
-
-    private var isWaitingOnSecureInput: Bool {
-        stateLock.lock(); defer { stateLock.unlock() }
-        return running && disabledBySecureInput
-    }
-
-    private func clearSecureInputRecoveryTask(token: UInt64) {
-        stateLock.lock()
-        if secureInputRecoveryToken == token {
-            secureInputRecoveryTask = nil
-        }
-        stateLock.unlock()
-    }
-
-    fileprivate func clearSecureInputRecoveryState() {
-        stateLock.lock()
-        disabledBySecureInput = false
-        let task = secureInputRecoveryTask
-        secureInputRecoveryTask = nil
-        secureInputRecoveryToken &+= 1
-        stateLock.unlock()
-        task?.cancel()
     }
 }

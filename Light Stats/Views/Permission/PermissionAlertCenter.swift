@@ -6,13 +6,12 @@
 import AppKit
 
 extension AccessibilityPermission {
-    /// Presents the standard system permission guide with no app-theme dependency.
+    /// Presents the permission prompt for actions triggered outside Settings (such as Cleaning Mode
+    /// from the menu bar popover) where no persistent inline banner is visible.
     ///
-    /// The two buttons stay because the alert is the only place a service failure can explain
-    /// itself. What changed is where "Open System Settings" leads: the guide opens the pane *and*
-    /// shows the user what to do there, instead of leaving them in a list with nothing to click.
+    /// Settings-backed features use `PermissionNoticeBanner` instead of modal alerts.
     @MainActor
-    static func presentSettingsAlert(title: String, message: String) {
+    static func presentSettingsAlert(title: String, message: String, anchor: CGRect? = nil) {
         NSApp.activate(ignoringOtherApps: true)
 
         let alert = NSAlert()
@@ -23,8 +22,6 @@ extension AccessibilityPermission {
         alert.addButton(withTitle: "update.action.later".localized)
 
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        // The alert is modal and has just ended: there is no window to fly from, so the card fades in
-        // where it docks.
-        PermissionGuideCenter.shared.present(pane: .accessibility, anchor: nil)
+        PermissionGuideCenter.shared.present(pane: .accessibility, anchor: anchor)
     }
 }

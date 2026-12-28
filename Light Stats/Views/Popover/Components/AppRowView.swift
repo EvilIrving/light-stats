@@ -28,6 +28,7 @@ struct AppCardView: View {
     @Environment(\.theme) private var theme
     @State private var isHovered = false
     @State private var isExpanded = false
+    @State private var expandRevision: UInt64 = 0
     @State private var cachedMembers: [TopProcessInfo] = []
 
     private var iconSize: CGFloat { 22 }
@@ -149,14 +150,28 @@ struct AppCardView: View {
     private func toggleExpanded() {
         guard isExpandable else { return }
         let willExpand = !isExpanded
+        expandRevision &+= 1
+        let targetRevision = expandRevision
         if willExpand {
             updateGroupMembers()
         }
-        withAnimation(CleanupExpandMotion.animation) {
+        if let animation = CleanupExpandMotion.animation {
+            withAnimation(animation, completionCriteria: .removed) {
+                isExpanded = willExpand
+            } completion: {
+                if CleanupExpandMotion.shouldPurgeCollapsedMembers(
+                    isExpanded: isExpanded,
+                    currentRevision: expandRevision,
+                    completedRevision: targetRevision
+                ) {
+                    cachedMembers.removeAll(keepingCapacity: false)
+                }
+            }
+        } else {
             isExpanded = willExpand
-        }
-        if !willExpand {
-            cachedMembers.removeAll(keepingCapacity: false)
+            if !willExpand {
+                cachedMembers.removeAll(keepingCapacity: false)
+            }
         }
     }
 

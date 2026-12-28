@@ -176,7 +176,7 @@ struct SettingsView: View {
         case .aiUsage:
             AIUsageDetail(settings: settings)
         case .finderMenu:
-            FinderMenuDetail(settings: settings, openSettings: openLoginItemsAndExtensionsSettings)
+            FinderMenuDetail(settings: settings)
         }
     }
 
@@ -187,13 +187,6 @@ struct SettingsView: View {
             settings.ensureAtLeastOneItem()
             showMinimumItemAlert = true
         }
-    }
-
-    /// 打开「系统设置 › 登录项与扩展」，引导用户启用 Finder 扩展。沙盒 App 不能用
-    /// pluginkit 自注册，启用只能由用户手动完成。
-    private func openLoginItemsAndExtensionsSettings() {
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension") else { return }
-        NSWorkspace.shared.open(url)
     }
 
 }

@@ -31,12 +31,12 @@ final class CleaningModeViewModel: ObservableObject {
 
     // MARK: - 入口
 
-    func start() {
+    func start(anchor: CGRect? = nil) {
         guard !isActive else { return }
 
-        guard service.checkPermission(promptIfNeeded: true) else {
+        guard service.checkPermission(promptIfNeeded: false) else {
             logger.notice("Accessibility permission not granted, showing prompt")
-            presentPermissionAlert()
+            presentPermissionAlert(anchor: anchor)
             return
         }
 
@@ -89,10 +89,11 @@ final class CleaningModeViewModel: ObservableObject {
 
     // MARK: - 权限提示
 
-    private func presentPermissionAlert() {
+    private func presentPermissionAlert(anchor: CGRect?) {
         AccessibilityPermission.presentSettingsAlert(
             title: "cleaning.permission.title".localized,
-            message: "cleaning.permission.message".localized
+            message: "cleaning.permission.message".localized,
+            anchor: anchor
         )
     }
 }

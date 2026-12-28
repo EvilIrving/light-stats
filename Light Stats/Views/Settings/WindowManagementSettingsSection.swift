@@ -86,41 +86,11 @@ struct WindowManagementDetail: View {
 /// has not asked for the feature yet.
 struct SnapPermissionNotice: View {
 
-    @Environment(\.theme) private var theme
-    /// Filled in by the button below: the guide's flight starts where the user clicked.
-    @State private var anchorFrame: CGRect = .zero
-
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "lock.fill")
-                .foregroundStyle(theme.signalWarn)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(PermissionPane.accessibilityRequiredTitleKey.localized)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(theme.inkPrimary)
-                Text("settings.snap.permission.message".localized)
-                    .font(.system(size: 11))
-                    .foregroundStyle(theme.inkSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            Button("cleaning.permission.openSettings".localized) {
-                PermissionGuideCenter.shared.present(
-                    pane: .accessibility,
-                    anchor: anchorFrame.isEmpty ? nil : anchorFrame
-                )
-            }
-            .controlSize(.small)
-            .permissionGuideAnchor { anchorFrame = $0 }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous).fill(theme.signalWarn.opacity(0.12))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(theme.signalWarn.opacity(0.28))
+        PermissionNoticeBanner(
+            pane: .accessibility,
+            title: PermissionPane.accessibilityRequiredTitleKey.localized,
+            message: "settings.snap.permission.message".localized
         )
     }
 }

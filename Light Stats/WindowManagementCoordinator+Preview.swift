@@ -102,6 +102,9 @@ extension WindowManagementCoordinator {
         appSwitcherController.onGridColumnsChanged = { [weak self] columns in
             self?.appSwitcherService.setGridColumns(columns)
         }
+        appSwitcherController.onMetricsChanged = { [weak self] metrics in
+            self?.appSwitcherService.setPanelMetrics(metrics)
+        }
         trackpadSwitcherService.onPrepareSession = { [weak self] in
             self?.prepareSwitcherThumbnailsAheadOfHold()
         }

@@ -25,13 +25,16 @@ final class TCCGrantWatcher {
     nonisolated static let timeout: TimeInterval = 45
     nonisolated static let settleDelay: TimeInterval = 0.2
 
-    private let readGrant: () -> Bool
+    private let readGrant: () async -> Bool
+    private let pollInterval: TimeInterval
     private let settingsWindowCount: () async -> Int
 
     init(
-        readGrant: @escaping () -> Bool,
+        pollInterval: TimeInterval = TCCGrantWatcher.pollInterval,
+        readGrant: @escaping () async -> Bool,
         settingsWindowCount: @escaping () async -> Int = { await SystemSettingsWindowTracker.scanWindowCount() }
     ) {
+        self.pollInterval = pollInterval
         self.readGrant = readGrant
         self.settingsWindowCount = settingsWindowCount
     }
@@ -41,7 +44,7 @@ final class TCCGrantWatcher {
         var state = TCCGrantWatchState(windowCount: await settingsWindowCount(), isAppActive: NSApp.isActive)
 
         while !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline {
-            if readGrant() { return .granted }
+            if await readGrant() { return .granted }
 
             let count = await settingsWindowCount()
             guard !Task.isCancelled else { return .timedOut }
@@ -49,15 +52,15 @@ final class TCCGrantWatcher {
                 return await settle(signal)
             }
 
-            try? await Task.sleep(for: .milliseconds(Int(Self.pollInterval * 1000)))
+            try? await Task.sleep(for: .milliseconds(Int(pollInterval * 1000)))
         }
 
         guard !Task.isCancelled else { return .timedOut }
-        return TCCGrantResult.resolve(.timedOut, isGranted: readGrant())
+        return TCCGrantResult.resolve(.timedOut, isGranted: await readGrant())
     }
 
     private func settle(_ signal: TCCGrantSignal) async -> TCCGrantResult {
         try? await Task.sleep(for: .milliseconds(Int(Self.settleDelay * 1000)))
-        return TCCGrantResult.resolve(signal, isGranted: readGrant())
+        return TCCGrantResult.resolve(signal, isGranted: await readGrant())
     }
 }

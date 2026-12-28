@@ -31,8 +31,52 @@ final class PermissionPaneTests: XCTestCase {
         XCTAssertNotNil(PermissionPane.screenRecording.url)
     }
 
+    func testFinderExtensionPaneTargetsExtensionPointWithLoginItemsFallback() {
+        XCTAssertEqual(
+            PermissionPane.finderExtension.settingsURLString,
+            "x-apple.systempreferences:com.apple.ExtensionsPreferences?extensionPointIdentifier=com.apple.fileprovider-nonui"
+        )
+        XCTAssertEqual(
+            PermissionPane.finderExtension.fallbackSettingsURLString,
+            "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
+        )
+        XCTAssertEqual(PermissionPane.finderExtension.action(osMajorVersion: 27), .toggleExtension)
+        XCTAssertEqual(PermissionPane.accessibility.action(osMajorVersion: 26), .dragAppToList)
+        XCTAssertEqual(PermissionPane.accessibility.action(osMajorVersion: 27), .inspectOrAddApp)
+        XCTAssertEqual(PermissionPane.screenRecording.action(osMajorVersion: 26), .dragAppToList)
+        XCTAssertEqual(PermissionPane.screenRecording.action(osMajorVersion: 27), .toggleOrAddApp)
+        XCTAssertTrue(PermissionGuideAction.dragAppToList.usesDraggableAppIcon)
+        XCTAssertTrue(PermissionGuideAction.inspectOrAddApp.usesDraggableAppIcon)
+        XCTAssertTrue(PermissionGuideAction.toggleOrAddApp.usesDraggableAppIcon)
+        XCTAssertFalse(PermissionGuideAction.toggleExtension.usesDraggableAppIcon)
+        XCTAssertEqual(
+            PermissionPane.accessibility.notGrantedToastKey(osMajorVersion: 26),
+            "permission.guide.notGranted"
+        )
+        XCTAssertEqual(
+            PermissionPane.accessibility.notGrantedToastKey(osMajorVersion: 27),
+            "permission.guide.accessibility.macos27.notGranted"
+        )
+        XCTAssertEqual(
+            PermissionPane.screenRecording.notGrantedToastKey(osMajorVersion: 27),
+            "permission.guide.screenRecording.macos27.notGranted"
+        )
+        XCTAssertEqual(
+            PermissionPane.finderExtension.notGrantedToastKey(osMajorVersion: 27),
+            "permission.guide.extension.notGranted"
+        )
+        XCTAssertGreaterThan(PermissionPane.finderExtension.pollInterval, PermissionPane.accessibility.pollInterval)
+
+        let macos15URLs = PermissionPane.finderExtension.preferredSettingsURLs(osMajorVersion: 15).map(\.absoluteString)
+        XCTAssertEqual(macos15URLs.first, PermissionPane.finderExtension.settingsURLString)
+        XCTAssertEqual(macos15URLs.last, PermissionPane.finderExtension.fallbackSettingsURLString)
+
+        let macos14URLs = PermissionPane.finderExtension.preferredSettingsURLs(osMajorVersion: 14).map(\.absoluteString)
+        XCTAssertEqual(macos14URLs.first, PermissionPane.finderExtension.fallbackSettingsURLString)
+    }
+
     func testPanesHaveDistinctNamesForTheCardSentence() {
-        for major in [26, 27] {
+        for major in [14, 15, 26, 27] {
             let keys = PermissionPane.allCases.map { $0.displayNameKey(osMajorVersion: major) }
             XCTAssertEqual(Set(keys).count, PermissionPane.allCases.count)
             XCTAssertFalse(keys.contains(where: \.isEmpty))
@@ -46,6 +90,26 @@ final class PermissionPaneTests: XCTestCase {
             "permission.guide.pane.accessibility.macos27"
         )
         XCTAssertEqual(
+            PermissionPane.screenRecording.displayNameKey(osMajorVersion: 14),
+            "permission.guide.pane.screenRecording"
+        )
+        XCTAssertEqual(
+            PermissionPane.screenRecording.displayNameKey(osMajorVersion: 15),
+            "permission.guide.pane.screenRecording.macos27"
+        )
+        XCTAssertEqual(
+            PermissionPane.screenRecording.displayNameKey(osMajorVersion: 27),
+            "permission.guide.pane.screenRecording.macos27"
+        )
+        XCTAssertEqual(
+            PermissionPane.finderExtension.displayNameKey(osMajorVersion: 14),
+            "permission.guide.pane.finderExtension"
+        )
+        XCTAssertEqual(
+            PermissionPane.finderExtension.displayNameKey(osMajorVersion: 27),
+            "permission.guide.pane.finderExtension"
+        )
+        XCTAssertEqual(
             PermissionPane.accessibilityRequiredTitleKey(osMajorVersion: 27),
             "settings.snap.permission.title.macos27"
         )
@@ -56,6 +120,7 @@ final class PermissionPaneTests: XCTestCase {
             XCTAssertEqual(PermissionPane(rawValue: pane.rawValue), pane)
         }
         XCTAssertEqual(PermissionPane(rawValue: "screenRecording"), .screenRecording)
+        XCTAssertEqual(PermissionPane(rawValue: "finderExtension"), .finderExtension)
         XCTAssertNil(PermissionPane(rawValue: "microphone"))
     }
 

@@ -190,4 +190,9 @@ final class SnapWindowEligibilityTests: XCTestCase {
         XCTAssertFalse(recommended.contains("com.google.android.studio"))
         XCTAssertTrue(recommended.contains("com.google.Chrome"))
     }
+
+    func testLightStatsOwnBundleIdentifiersAreRejected() {
+        XCTAssertEqual(rejection(candidate(bundle: AppRuntimeIdentity.productionBundleID)), "restricted-app")
+        XCTAssertEqual(rejection(candidate(bundle: AppRuntimeIdentity.developmentBundleID)), "restricted-app")
+    }
 }

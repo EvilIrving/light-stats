@@ -22,13 +22,30 @@ nonisolated enum PermissionGuideDockSide: String, Sendable, Equatable, CaseItera
     /// In the gap on the window's right: the list is to the card's left.
     case right
 
-    /// Localization key of the card's one sentence, parameterised by app name and pane name.
+    /// Localization key of the card's one sentence for dragging the app icon into a Privacy list.
     var instructionKey: String {
-        switch self {
-        case .below: return "permission.guide.instruction.above"
-        case .above: return "permission.guide.instruction.below"
-        case .left: return "permission.guide.instruction.beside"
-        case .right: return "permission.guide.instruction.besideLeft"
+        instructionKey(for: .dragAppToList)
+    }
+
+    /// Localization key of the card's one sentence, parameterised by app name and pane name.
+    func instructionKey(for action: PermissionGuideAction) -> String {
+        switch (action, self) {
+        case (.dragAppToList, .below): return "permission.guide.instruction.above"
+        case (.dragAppToList, .above): return "permission.guide.instruction.below"
+        case (.dragAppToList, .left): return "permission.guide.instruction.beside"
+        case (.dragAppToList, .right): return "permission.guide.instruction.besideLeft"
+        case (.inspectOrAddApp, .below): return "permission.guide.inspect.instruction.above"
+        case (.inspectOrAddApp, .above): return "permission.guide.inspect.instruction.below"
+        case (.inspectOrAddApp, .left): return "permission.guide.inspect.instruction.beside"
+        case (.inspectOrAddApp, .right): return "permission.guide.inspect.instruction.besideLeft"
+        case (.toggleOrAddApp, .below): return "permission.guide.toggleOrAdd.instruction.above"
+        case (.toggleOrAddApp, .above): return "permission.guide.toggleOrAdd.instruction.below"
+        case (.toggleOrAddApp, .left): return "permission.guide.toggleOrAdd.instruction.beside"
+        case (.toggleOrAddApp, .right): return "permission.guide.toggleOrAdd.instruction.besideLeft"
+        case (.toggleExtension, .below): return "permission.guide.extension.instruction.above"
+        case (.toggleExtension, .above): return "permission.guide.extension.instruction.below"
+        case (.toggleExtension, .left): return "permission.guide.extension.instruction.beside"
+        case (.toggleExtension, .right): return "permission.guide.extension.instruction.besideLeft"
         }
     }
 }

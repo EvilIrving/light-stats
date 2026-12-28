@@ -14,7 +14,6 @@ struct SnapWindowPreviewSettingsSection: View {
     @ObservedObject private var featureFlags = FeatureFlagStore.shared
 
     @State private var authorization: ScreenRecordingAuthorization = .denied
-    @State private var guideAnchor: CGRect = .zero
 
     private var showsDockPreview: Bool {
         featureFlags.isEnabled(.dockHoverPreview)
@@ -89,43 +88,17 @@ struct SnapWindowPreviewSettingsSection: View {
     // MARK: - Screen Recording permission notice
 
     private var screenRecordingNotice: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "rectangle.dashed.badge.record")
-                .foregroundStyle(themeWarn)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("settings.snap.screenRecording.needed".localized)
-                    .font(.system(size: 12, weight: .medium))
-                Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 8)
-            if authorization == .requiresRestart {
-                Button("settings.snap.screenRecording.relaunch".localized) {
-                    ApplicationRelaunch.relaunch { _ in }
-                }
-                .controlSize(.small)
-            }
-            Button("cleaning.permission.openSettings".localized) {
-                PermissionGuideCenter.shared.present(
-                    pane: .screenRecording,
-                    anchor: guideAnchor.isEmpty ? nil : guideAnchor
-                )
-            }
-            .controlSize(.small)
-            .permissionGuideAnchor { guideAnchor = $0 }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(themeWarn.opacity(0.12))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .stroke(themeWarn.opacity(0.28))
+        PermissionNoticeBanner(
+            pane: .screenRecording,
+            title: "settings.snap.screenRecording.needed".localized,
+            message: message,
+            systemImage: "rectangle.dashed.badge.record",
+            secondaryActionTitle: authorization == .requiresRestart
+                ? "settings.snap.screenRecording.relaunch".localized
+                : nil,
+            onSecondaryAction: authorization == .requiresRestart
+                ? { ApplicationRelaunch.relaunch { _ in } }
+                : nil
         )
     }
 
@@ -137,8 +110,6 @@ struct SnapWindowPreviewSettingsSection: View {
             return "settings.snap.screenRecording.denied".localized
         }
     }
-
-    private var themeWarn: Color { Color.orange }
 
     private func refreshAuthorization() {
         authorization = ScreenRecordingAuthorization.resolve(

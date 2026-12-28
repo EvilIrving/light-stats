@@ -29,8 +29,8 @@ struct DragAppIconView: NSViewRepresentable {
 /// An icon you can pick up.
 final class DragAppIconNSView: NSView, NSDraggingSource {
 
-    /// A press becomes a drag after this much travel, so a click that misses the back button does
-    /// not start a session that immediately cancels.
+    /// A press becomes a drag after this much travel, so a plain click on the icon does not start a
+    /// session that immediately cancels.
     private let dragThreshold: CGFloat = 3
     private var pressedAt: NSPoint?
 

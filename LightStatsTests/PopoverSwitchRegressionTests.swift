@@ -66,21 +66,36 @@ final class PopoverSwitchRegressionTests: XCTestCase {
     }
 
     func testOutsideClickDismissDoesNotSwallowImmediateStatusItemReopen() {
+        let statusRect = NSRect(x: 800, y: 1_084, width: 48, height: 33)
+        var probe = PopoverPanelController.EventProbe(
+            mouseLocation: NSPoint(x: 400, y: 500),
+            modifierFlags: [],
+            pressedMouseButtons: 1,
+            secondsSinceLeftMouseDown: 0.002,
+            secondsSinceRightMouseDown: 10,
+            secondsSinceKeyDown: 10
+        )
         let controller = PopoverPanelController(
             rootView: EmptyView(),
-            contentSize: NSSize(width: 360, height: 320)
+            contentSize: NSSize(width: 360, height: 320),
+            statusItemHooks: PopoverPanelController.StatusItemHooks(
+                primaryRectOverride: { statusRect },
+                eventProbeProvider: { probe },
+                clickSettleMilliseconds: 40
+            )
         )
-        let anchor = NSRect(x: 800, y: 1_000, width: 48, height: 22)
+        let anchor = NSRect(x: 804, y: 1_089, width: 40, height: 22)
         defer { controller.close() }
 
         controller.toggleFromStatusItem(anchorScreenRect: anchor)
         XCTAssertTrue(controller.isVisible)
 
-        // Panel closes due to clicking outside (not on the status item).
-        controller.dismiss(reason: .globalMouseDown)
+        // Clicking outside the status item dismisses immediately.
+        controller.handleGlobalMouseDown(eventType: .leftMouseDown)
         XCTAssertFalse(controller.isVisible)
 
-        // Clicking the status item immediately (< 250 ms) must reopen the panel.
+        // Clicking the status item immediately afterwards reopens the panel.
+        probe.mouseLocation = NSPoint(x: 820, y: 1_098)
         controller.toggleFromStatusItem(anchorScreenRect: anchor)
         XCTAssertTrue(
             controller.isVisible,
@@ -88,49 +103,138 @@ final class PopoverSwitchRegressionTests: XCTestCase {
         )
     }
 
-    func testSlowStatusItemClickStaysClosedWithoutBouncingAndPointerAnchorMovesToStatusItem() async {
+    func testMenuBarGlobalMouseDownAndTrackpadTapCloseCleanlyWithoutReopening() {
+        let statusRect = NSRect(x: 800, y: 1_084, width: 48, height: 33)
+        var probe = PopoverPanelController.EventProbe(
+            mouseLocation: NSPoint(x: 820, y: 1_098),
+            modifierFlags: [],
+            pressedMouseButtons: 1,
+            secondsSinceLeftMouseDown: 0.002,
+            secondsSinceRightMouseDown: 30,
+            secondsSinceKeyDown: 30
+        )
         let controller = PopoverPanelController(
             rootView: EmptyView(),
-            contentSize: NSSize(width: 360, height: 320)
+            contentSize: NSSize(width: 360, height: 320),
+            statusItemHooks: PopoverPanelController.StatusItemHooks(
+                primaryRectOverride: { statusRect },
+                eventProbeProvider: { probe },
+                clickSettleMilliseconds: 40
+            )
         )
-        let anchor = NSRect(x: 800, y: 1_000, width: 48, height: 22)
+        let anchor = NSRect(x: 804, y: 1_089, width: 40, height: 22)
         defer {
             controller.close()
             SystemMonitor.shared.setActivePopoverTab(0)
             AppMemoryManager.shared.setActivePopoverTab(0)
         }
 
+        // Path 1: macOS menu bar host triggers globalMouseDown before NSStatusBarButton action.
         controller.toggleFromStatusItem(anchorScreenRect: anchor)
         XCTAssertTrue(controller.isVisible)
 
-        // Status-item mouseDown arrives while panel is visible, then resignKey dismisses on mouseDown.
-        controller.recordStatusItemMouseDown()
-        controller.dismiss(reason: .resignKey)
-        XCTAssertFalse(controller.isVisible)
+        probe.pressedMouseButtons = 1
+        probe.secondsSinceLeftMouseDown = 0.001
+        controller.handleGlobalMouseDown(eventType: .leftMouseDown)
+        controller.handlePanelDidResignKey(keyWindow: nil)
+        controller.handleAppDidResignActive()
+        XCTAssertTrue(controller.isVisible, "Panel must stay steady during status-item mouseDown instead of flashing closed")
 
-        // Hold click past the old 250 ms threshold before mouseUp dispatches toggleFromStatusItem.
-        try? await Task.sleep(for: .milliseconds(320))
+        probe.pressedMouseButtons = 0
         controller.toggleFromStatusItem(anchorScreenRect: anchor)
-        XCTAssertFalse(
-            controller.isVisible,
-            "A status-item click held past 250 ms must close cleanly instead of bouncing back open on mouseUp"
-        )
+        XCTAssertFalse(controller.isVisible, "Status-item mouseUp toggle must close the panel and keep it closed")
 
-        // Next click immediately reopens the panel.
+        // Path 2: Trackpad tap-to-click / synthetic 0ms tap where pressedMouseButtons is 0 and even stale session age closes cleanly.
         controller.toggleFromStatusItem(anchorScreenRect: anchor)
         XCTAssertTrue(controller.isVisible)
-        controller.close()
 
-        // When summoned at pointer via hotkey, clicking the status item moves it under the status item.
+        probe.pressedMouseButtons = 0
+        probe.secondsSinceLeftMouseDown = 5.0
+        controller.handlePanelDidResignKey(keyWindow: nil)
+        controller.handleAppDidResignActive()
+        XCTAssertTrue(controller.isVisible, "Zero-hold tap resignKey over status item must defer until NSStatusBarButton toggle runs")
+
+        controller.toggleFromStatusItem(anchorScreenRect: anchor)
+        XCTAssertFalse(controller.isVisible, "Tap on status item must close cleanly without reopening")
+
+        // Pointer-anchored panel moves under status item instead of closing.
         controller.toggleCleanupAtPointer()
         XCTAssertTrue(controller.isVisible)
-        controller.recordStatusItemMouseDown()
-        controller.dismiss(reason: .resignKey)
+
+        probe.pressedMouseButtons = 1
+        probe.secondsSinceLeftMouseDown = 0.002
+        controller.handleGlobalMouseDown(eventType: .leftMouseDown)
+        controller.handlePanelDidResignKey(keyWindow: nil)
+        probe.pressedMouseButtons = 0
         controller.toggleFromStatusItem(anchorScreenRect: anchor)
         XCTAssertTrue(
             controller.isVisible,
             "Clicking the status item while pointer-anchored must move the panel under the status item"
         )
+    }
+
+    func testSlowHoldAndCancelledStatusItemDragOffSettleClosedAndRespectKeyboardShortcut() async {
+        let primaryRect = NSRect(x: 800, y: 1_084, width: 48, height: 33)
+        let runnerRect = NSRect(x: 740, y: 1_084, width: 44, height: 33)
+        var probe = PopoverPanelController.EventProbe(
+            mouseLocation: NSPoint(x: 820, y: 1_098),
+            modifierFlags: [],
+            pressedMouseButtons: 1,
+            secondsSinceLeftMouseDown: 0.002,
+            secondsSinceRightMouseDown: 20,
+            secondsSinceKeyDown: 20
+        )
+        let controller = PopoverPanelController(
+            rootView: EmptyView(),
+            contentSize: NSSize(width: 360, height: 320),
+            statusItemHooks: PopoverPanelController.StatusItemHooks(
+                primaryRectOverride: { primaryRect },
+                additionalRectsOverride: { [runnerRect] },
+                eventProbeProvider: { probe },
+                clickSettleMilliseconds: 40
+            )
+        )
+        let anchor = NSRect(x: 804, y: 1_089, width: 40, height: 22)
+        defer { controller.close() }
+
+        // Slow click-and-hold keeps panel alive while held, then drag-off release settles closed without swallowing next open.
+        controller.toggleFromStatusItem(anchorScreenRect: anchor)
+        XCTAssertTrue(controller.isVisible)
+
+        probe.pressedMouseButtons = 1
+        probe.secondsSinceLeftMouseDown = 0.001
+        controller.handleGlobalMouseDown(eventType: .leftMouseDown)
+        controller.handlePanelDidResignKey(keyWindow: nil)
+
+        try? await Task.sleep(for: .milliseconds(110))
+        XCTAssertTrue(controller.isVisible, "Holding mouse button down on status item must not expire while pressed")
+
+        // User drags off the button and releases outside so NSStatusBarButton never fires toggleFromStatusItem.
+        probe.mouseLocation = NSPoint(x: 500, y: 600)
+        probe.pressedMouseButtons = 0
+        try? await Task.sleep(for: .milliseconds(110))
+        XCTAssertFalse(controller.isVisible, "Cancelled drag-off status-item click must settle closed after release")
+
+        // Subsequent status-item click opens immediately.
+        probe.mouseLocation = NSPoint(x: 820, y: 1_098)
+        controller.toggleFromStatusItem(anchorScreenRect: anchor)
+        XCTAssertTrue(controller.isVisible)
+
+        // Keyboard shortcut focus loss (e.g. Cmd+Tab) while cursor passively rests over status item dismisses immediately.
+        probe.pressedMouseButtons = 0
+        probe.secondsSinceLeftMouseDown = 4.0
+        probe.secondsSinceKeyDown = 0.005
+        controller.handlePanelDidResignKey(keyWindow: nil)
+        XCTAssertFalse(controller.isVisible)
+
+        // Control+left-click on Runner status item opens Runner context menu, so popover dismisses immediately.
+        probe.secondsSinceKeyDown = 20
+        controller.toggleFromStatusItem(anchorScreenRect: anchor)
+        XCTAssertTrue(controller.isVisible)
+        probe.mouseLocation = NSPoint(x: 760, y: 1_098)
+        probe.modifierFlags = [.control]
+        controller.handleGlobalMouseDown(eventType: .leftMouseDown, modifierFlags: [.control])
+        XCTAssertFalse(controller.isVisible)
     }
 
     func testReopeningPopoverAfterIdleClearRestoresTrendsImmediately() async {
@@ -238,5 +342,53 @@ final class PopoverSwitchRegressionTests: XCTestCase {
         XCTAssertTrue(manager.runningApps.isEmpty)
         XCTAssertFalse(manager.hasCompletedSampleInSession)
         XCTAssertFalse(manager.isActivelyPolling)
+    }
+
+    func testCleanupExpandMotionProvidesSpringAndGuardsDeferredCollapsePurge() {
+        XCTAssertNotNil(CleanupExpandMotion.animation(reduceMotion: false))
+        XCTAssertNil(CleanupExpandMotion.animation(reduceMotion: true))
+        XCTAssertNotNil(
+            PopoverContentView.resolveTabSelectionAnimation(
+                isPanelVisible: true,
+                reduceMotion: false
+            )
+        )
+        XCTAssertNil(
+            PopoverContentView.resolveTabSelectionAnimation(
+                isPanelVisible: false,
+                reduceMotion: false
+            ),
+            "Hidden-panel hotkey tab jumps must place the pill directly without an open-time slide"
+        )
+        XCTAssertNil(
+            PopoverContentView.resolveTabSelectionAnimation(
+                isPanelVisible: true,
+                reduceMotion: true
+            )
+        )
+
+        XCTAssertTrue(
+            CleanupExpandMotion.shouldPurgeCollapsedMembers(
+                isExpanded: false,
+                currentRevision: 2,
+                completedRevision: 2
+            )
+        )
+        XCTAssertFalse(
+            CleanupExpandMotion.shouldPurgeCollapsedMembers(
+                isExpanded: true,
+                currentRevision: 3,
+                completedRevision: 2
+            ),
+            "Stale collapse completion after re-expanding must not wipe cachedMembers"
+        )
+        XCTAssertFalse(
+            CleanupExpandMotion.shouldPurgeCollapsedMembers(
+                isExpanded: false,
+                currentRevision: 4,
+                completedRevision: 2
+            ),
+            "Stale collapse completion during a newer collapse cycle must not prematurely wipe cachedMembers"
+        )
     }
 }

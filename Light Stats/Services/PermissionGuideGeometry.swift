@@ -4,13 +4,13 @@
 //
 
 import CoreGraphics
+import Foundation
 
-/// The two shapes the guide card has: the frames it draws on the way out, and the slot it rests in.
+/// Pure geometry and sampling for the permission guide card.
 ///
-/// Both are pure functions of values, so the whole feel of the movement and the whole placement rule
-/// are verifiable without a display — the panel that plays them is AppKit and untested. This is the
-/// same split the window-snap group uses (`SnapAnimationCurve`, `SnapGridGeometry`): the model holds
-/// the endpoints, Services owns the arithmetic.
+/// Motion uses one unified clock based on the closed-form critically damped step response
+/// (`settleCrit(t, λ) = 1 - e^(-λt) * (1 + λt)`), normalized to land cleanly on `1.0` with zero
+/// overshoot so position, size, and corner radius always agree.
 ///
 /// Every rectangle here is in **Cocoa screen points** (origin bottom-left, `y` up).
 nonisolated enum PermissionGuideGeometry {
@@ -18,30 +18,43 @@ nonisolated enum PermissionGuideGeometry {
     // MARK: - Sampling
 
     /// One frame of the flight.
-    ///
-    /// No `scale`: the arrival overshoot is folded into the *size*, so the card can grow past its
-    /// target and settle back without ever drawing outside the panel that carries it.
     struct Sample: Equatable, Sendable {
         var frame: CGRect
         var cornerRadius: CGFloat
-        /// `0` at both ends, peak in the middle — the card floats while it travels and rests flat.
+        /// Grounded at `restingShadowOpacity` at both ends, lifting gently mid-flight.
         var shadowOpacity: Double
+        /// Keeps text and glyphs hidden while the card is still button-sized so nothing clips.
+        var contentOpacity: Double
     }
+
+    /// Critical damping decay constant (at `t = 1`, reaches 98.5% before normalization to `1.0`).
+    static let criticalDecay: Double = 6.2
 
     static func sample(_ flight: PermissionGuideFlight, atProgress progress: Double) -> Sample {
         let t = min(max(progress, 0), 1)
-        let eased = easeInOut(t)
-        let envelope = springEnvelope(t)
-        let width = flight.startFrame.width + (flight.endFrame.width - flight.startFrame.width) * envelope
-        let height = flight.startFrame.height + (flight.endFrame.height - flight.startFrame.height) * envelope
+        let settle = criticalSpringEnvelope(t)
+        let width = flight.startFrame.width + (flight.endFrame.width - flight.startFrame.width) * settle
+        let height = flight.startFrame.height + (flight.endFrame.height - flight.startFrame.height) * settle
         let centre = point(
             from: flight.startFrame,
             to: flight.endFrame,
             control: controlPoint(for: flight),
-            at: eased
+            at: settle
         )
         let radius = PermissionGuideFlight.startCornerRadius
-            + (PermissionGuideFlight.endCornerRadius - PermissionGuideFlight.startCornerRadius) * eased
+            + (PermissionGuideFlight.endCornerRadius - PermissionGuideFlight.startCornerRadius) * settle
+        let lift = 4 * t * (1 - t)
+        let resting = PermissionGuideFlight.restingShadowOpacity
+        let shadow = resting + (1 - resting) * lift
+        let changesSize = abs(flight.endFrame.width - flight.startFrame.width) > 1
+        let contentOpacity: Double
+        if !changesSize {
+            contentOpacity = 1
+        } else if flight.endFrame.width > flight.startFrame.width {
+            contentOpacity = smoothRamp(t, from: 0.32, to: 0.85)
+        } else {
+            contentOpacity = 1 - smoothRamp(t, from: 0.0, to: 0.35)
+        }
 
         return Sample(
             frame: CGRect(
@@ -51,11 +64,12 @@ nonisolated enum PermissionGuideGeometry {
                 height: height
             ),
             cornerRadius: radius,
-            shadowOpacity: 4 * t * (1 - t)
+            shadowOpacity: shadow,
+            contentOpacity: contentOpacity
         )
     }
 
-    /// The Bézier control point: above the higher of the two endpoints, so the arc clears both.
+    /// The Bézier control point: modestly above the higher of the two endpoints.
     static func controlPoint(for flight: PermissionGuideFlight) -> CGPoint {
         CGPoint(
             x: (flight.startFrame.midX + flight.endFrame.midX) / 2,
@@ -77,33 +91,25 @@ nonisolated enum PermissionGuideGeometry {
         )
     }
 
-    /// The classic ease-in-out cubic: position and corner radius both feed on it, so the card
-    /// accelerates away from the click and decelerates into the slot.
-    static func easeInOut(_ t: Double) -> Double {
-        let clamped = min(max(t, 0), 1)
-        if clamped < 0.5 { return 4 * clamped * clamped * clamped }
-        let inverse = -2 * clamped + 2
-        return 1 - inverse * inverse * inverse / 2
-    }
-
-    /// Underdamped step response of a spring, normalised so it starts at exactly `0` and lands on
-    /// exactly `1`.
+    /// Normalized closed-form critically damped step response (`ζ = 1.0`, zero overshoot).
     ///
-    /// Critical damping would stop the card dead on the pixel. ζ = 0.7 gives one small overshoot
-    /// (about 2% of the travelled size, peaking at three quarters of the flight), which is what an
-    /// object arriving under its own momentum does. The normalisation is load-bearing twice over:
-    /// the closed form only converges on 1 asymptotically, and the last frame must *be* the target.
-    static func springEnvelope(_ t: Double) -> Double {
+    /// Starts at `0`, departs confidently, decelerates monotonically without bouncing, and lands
+    /// cleanly on `1.0` (matching GestureGuide's `settleCrit` + rest-snap rule).
+    static func criticalSpringEnvelope(_ t: Double) -> Double {
         let clamped = min(max(t, 0), 1)
-        return rawSpring(clamped) / rawSpring(1)
+        return rawCriticalSpring(clamped) / rawCriticalSpring(1)
     }
 
-    private static func rawSpring(_ t: Double) -> Double {
-        let damping = 0.7
-        let omega = 5.9
-        let damped = omega * (1 - damping * damping).squareRoot()
-        let decay = exp(-damping * omega * t)
-        return 1 - decay * (cos(damped * t) + damping * omega / damped * sin(damped * t))
+    private static func rawCriticalSpring(_ t: Double) -> Double {
+        let decay = criticalDecay * t
+        return 1 - exp(-decay) * (1 + decay)
+    }
+
+    /// Smooth Hermite ramp from `0` at `start` to `1` at `end`.
+    static func smoothRamp(_ t: Double, from start: Double, to end: Double) -> Double {
+        guard end > start else { return t >= end ? 1 : 0 }
+        let x = min(max((t - start) / (end - start), 0), 1)
+        return x * x * (3 - 2 * x)
     }
 
     // MARK: - Docking
@@ -114,22 +120,9 @@ nonisolated enum PermissionGuideGeometry {
         var side: PermissionGuideDockSide
     }
 
-    /// The gap between the card and the window it points at, and the smallest distance the card is
-    /// allowed to sit from the screen edge.
     static let dockInset: CGFloat = 16
     static let screenEdge: CGFloat = 8
 
-    /// The first free side of the window, in the order the card prefers them.
-    ///
-    /// Below first, right-aligned with the window — the card then points up at the list it is asking
-    /// the user to drag into. The rest of the order exists for one reason: **the card may never
-    /// cover the window.** It is a mouse-opaque panel above the Settings window, so a card drawn
-    /// over the window would swallow the drop target and the TCC sheet's buttons — which is exactly
-    /// what the old clamp-only fallback did whenever the window sat towards the left of the screen.
-    ///
-    /// A candidate is only accepted if it is fully on screen and does not intersect the window at
-    /// all. When no side satisfies both (a window filling the screen), the below slot is clamped into
-    /// the visible frame: a card half off the screen is worse than one overlapping its target.
     static func dock(cardSize: CGSize, beside settingsFrame: CGRect, visibleFrame: CGRect) -> Dock {
         let bounds = visibleFrame.insetBy(dx: screenEdge, dy: screenEdge)
 
@@ -147,7 +140,6 @@ nonisolated enum PermissionGuideGeometry {
         )
     }
 
-    /// The slot for one side, before anything has been moved to keep it on screen.
     private static func unclampedFrame(side: PermissionGuideDockSide,
                                        cardSize: CGSize,
                                        beside settingsFrame: CGRect) -> CGRect {

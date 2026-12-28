@@ -28,6 +28,8 @@ nonisolated enum SnapWindowEligibility {
     /// practice, but they are windows users snap all day long, so they are offered as an opt-in
     /// *recommended* list (`recommendedExclusions`) rather than being forced on.
     static let restrictedBundleIdentifiers: Set<String> = [
+        AppRuntimeIdentity.productionBundleID,
+        AppRuntimeIdentity.developmentBundleID,
         "org.videolan.vlc",          // interrupts playback
         "com.colliderli.iina",
         "com.image-line.flstudio",

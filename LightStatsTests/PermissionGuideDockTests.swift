@@ -96,6 +96,12 @@ final class PermissionGuideDockTests: XCTestCase {
         XCTAssertEqual(PermissionGuideDockSide.right.instructionKey, "permission.guide.instruction.besideLeft")
         XCTAssertEqual(Set(PermissionGuideDockSide.allCases.map(\.instructionKey)).count, 4,
                        "two sides sharing a sentence would point the user the wrong way")
+
+        let allKeys = PermissionGuideAction.allCases.flatMap { action in
+            PermissionGuideDockSide.allCases.map { $0.instructionKey(for: action) }
+        }
+        XCTAssertEqual(Set(allKeys).count, PermissionGuideAction.allCases.count * PermissionGuideDockSide.allCases.count,
+                       "every (action, side) pair must map to a distinct localized sentence")
     }
 
     func testBelowIsPreferredOverEveryOtherSide() {

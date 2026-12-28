@@ -10,12 +10,12 @@ struct PopoverContentView: View {
     static let canvasSize = CGSize(width: 360, height: 780)
 
     @State private var selectedTab: Int = 0
-    @Namespace private var animation
     @ObservedObject private var localization = LocalizationManager.shared
     private var settings = SettingsManager.shared.popoverSettingsSlice()
     @ObservedObject private var license = LicenseManager.shared
     @ObservedObject private var panelVisibility = SystemMonitor.shared.visibility
     @State private var hoveredIcon: String?
+    @State private var cleaningGuideAnchor: CGRect = .zero
 
     init(initialTab: Int = 0) {
         _selectedTab = State(initialValue: initialTab)
@@ -31,15 +31,34 @@ struct PopoverContentView: View {
             // Tab Bar
             HStack(spacing: 0) {
                 HStack(spacing: 2) {
-                    TabButton(title: "tab.overview".localized, isSelected: selectedTab == 0, namespace: animation) {
+                    TabButton(
+                        tabIndex: 0,
+                        title: "tab.overview".localized,
+                        isSelected: selectedTab == 0
+                    ) {
                         selectTab(0)
                     }
 
-                    TabButton(title: "tab.cleanup".localized, isSelected: selectedTab == 1, namespace: animation) {
+                    TabButton(
+                        tabIndex: 1,
+                        title: "tab.cleanup".localized,
+                        isSelected: selectedTab == 1
+                    ) {
                         selectTab(1)
                     }
                 }
-                .animation(tabSelectionAnimation, value: selectedTab)
+                .backgroundPreferenceValue(TabButton.BoundsPreferenceKey.self) { anchors in
+                    GeometryReader { proxy in
+                        if let anchor = anchors[selectedTab] {
+                            let rect = proxy[anchor]
+                            TabButton.SelectionPill()
+                                .frame(width: rect.width, height: rect.height)
+                                .offset(x: rect.minX, y: rect.minY)
+                                .animation(tabSelectionAnimation, value: selectedTab)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
                 .padding(3)
                 .background(
                     RoundedRectangle(
@@ -110,7 +129,12 @@ struct PopoverContentView: View {
                             image: "cleaningLock",
                             key: "cleaning",
                             iconSize: 15
-                        ) { CleaningModeViewModel.shared.start() }
+                        ) {
+                            CleaningModeViewModel.shared.start(
+                                anchor: cleaningGuideAnchor.isEmpty ? nil : cleaningGuideAnchor
+                            )
+                        }
+                        .permissionGuideAnchor { cleaningGuideAnchor = $0 }
                     }
 
                     toolbarIcon(
@@ -133,7 +157,6 @@ struct PopoverContentView: View {
                     CleanupTabView()
                 }
             }
-            .transaction { $0.animation = nil }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .contentShape(Rectangle())
         }
@@ -195,8 +218,19 @@ struct PopoverContentView: View {
         AppMemoryManager.shared.setActivePopoverTab(tab)
     }
 
-    private var tabSelectionAnimation: Animation {
-        .snappy(duration: 0.15, extraBounce: 0)
+    private var tabSelectionAnimation: Animation? {
+        Self.resolveTabSelectionAnimation(
+            isPanelVisible: panelVisibility.isVisible,
+            reduceMotion: ReduceMotionPreference.isEnabled
+        )
+    }
+
+    nonisolated static func resolveTabSelectionAnimation(
+        isPanelVisible: Bool,
+        reduceMotion: Bool
+    ) -> Animation? {
+        guard isPanelVisible, !reduceMotion else { return nil }
+        return .spring(response: 0.30, dampingFraction: 0.78)
     }
 
     /// tooltip 与图标底边的垂直间距——唯一可调常量，水平/垂直定位均由 anchor 实测。

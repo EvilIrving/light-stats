@@ -243,4 +243,17 @@ final class WindowSnapGeometryTests: XCTestCase {
             XCTAssertTrue(identifier.hasSuffix(":"), identifier)
         }
     }
+
+    func testWindowPlacementEngineRefusesOwnProcess() {
+        let engine = WindowPlacementEngine()
+        let outcome = engine.place(
+            WindowPlacementEngine.Request(
+                target: .action(.center),
+                window: AXUIElementCreateApplication(getpid()),
+                processID: getpid()
+            )
+        )
+        XCTAssertFalse(outcome.succeeded)
+        XCTAssertEqual(outcome.label, "self-process")
+    }
 }

@@ -6,10 +6,11 @@
 import XCTest
 @testable import Light_Stats
 
-/// The guide card's flight, sampled as a value.
+/// The guide card's flight, sampled as pure values.
 ///
-/// Nothing here hosts a window: the panel that plays these frames is AppKit and untested, so every
-/// number a person can see while the card travels has to be pinned here instead.
+/// Follows GestureGuide's high-clarity motion contract: one unified critically damped clock
+/// (`ζ = 1.0`, zero overshoot), short restrained arc, grounded resting shadow, and clean content
+/// fade so text never clips while the card is button-sized.
 final class PermissionGuideFlightTests: XCTestCase {
 
     private let anchor = CGRect(x: 1200, y: 900, width: 80, height: 24)
@@ -23,48 +24,32 @@ final class PermissionGuideFlightTests: XCTestCase {
         PermissionGuideGeometry.sample(flight, atProgress: progress)
     }
 
-    // MARK: - Timing
+    // MARK: - Critically damped clock
 
-    func testEaseInOutRunsFromZeroToOneThroughTheMidpoint() {
-        XCTAssertEqual(PermissionGuideGeometry.easeInOut(0), 0, accuracy: 1e-12)
-        XCTAssertEqual(PermissionGuideGeometry.easeInOut(1), 1, accuracy: 1e-12)
-        XCTAssertEqual(PermissionGuideGeometry.easeInOut(0.5), 0.5, accuracy: 1e-12,
-                       "the two halves must meet at the midpoint")
-        XCTAssertEqual(PermissionGuideGeometry.easeInOut(0.25), 0.0625, accuracy: 1e-12,
-                       "ease-in means a quarter of the time covers far less than a quarter of the way")
+    func testCriticalSpringEnvelopeStartsAtZeroAndLandsExactlyOnOne() {
+        XCTAssertEqual(PermissionGuideGeometry.criticalSpringEnvelope(0), 0, accuracy: 1e-12)
+        XCTAssertEqual(PermissionGuideGeometry.criticalSpringEnvelope(1), 1, accuracy: 1e-12)
+        XCTAssertEqual(PermissionGuideGeometry.criticalSpringEnvelope(-2), 0, accuracy: 1e-12)
+        XCTAssertEqual(PermissionGuideGeometry.criticalSpringEnvelope(4), 1, accuracy: 1e-12)
     }
 
-    func testEaseInOutIgnoresProgressOutsideTheFlight() {
-        XCTAssertEqual(PermissionGuideGeometry.easeInOut(-3), 0, accuracy: 1e-12)
-        XCTAssertEqual(PermissionGuideGeometry.easeInOut(9), 1, accuracy: 1e-12)
-    }
-
-    func testEaseInOutIsSymmetricAboutTheMidpoint() {
-        for step in 0...10 {
-            let t = Double(step) / 10
-            let forward = PermissionGuideGeometry.easeInOut(t)
-            let mirrored = PermissionGuideGeometry.easeInOut(1 - t)
-            XCTAssertEqual(forward + mirrored, 1, accuracy: 1e-12,
-                           "an ease-in-out that is not symmetric reads as a lurch at t=\(t)")
+    func testCriticalSpringEnvelopeIsMonotonicWithZeroOvershoot() {
+        let samples = (0...100).map { PermissionGuideGeometry.criticalSpringEnvelope(Double($0) / 100) }
+        for (earlier, later) in zip(samples, samples.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(later, earlier, "critical damping never oscillates backwards")
         }
+        XCTAssertEqual(samples.max() ?? 0, 1, accuracy: 1e-12, "zero overshoot above target")
+        XCTAssertGreaterThan(PermissionGuideGeometry.criticalSpringEnvelope(0.25), 0.4,
+                             "confident departure avoids sluggish cubic lag")
+        XCTAssertGreaterThan(PermissionGuideGeometry.criticalSpringEnvelope(0.5), 0.8,
+                             "most travel finishes in the first half so settling feels calm")
     }
 
-    // MARK: - Arrival spring
-
-    func testSpringEnvelopeStartsAtZeroAndLandsExactlyOnTheTarget() {
-        XCTAssertEqual(PermissionGuideGeometry.springEnvelope(0), 0, accuracy: 1e-12)
-        XCTAssertEqual(PermissionGuideGeometry.springEnvelope(1), 1, accuracy: 1e-12,
-                       "the last frame has to be the target, not a fraction above it")
-    }
-
-    func testSpringEnvelopeOvershootsBeforeItSettles() {
-        let samples = (0...100).map { PermissionGuideGeometry.springEnvelope(Double($0) / 100) }
-        let peak = samples.max() ?? 0
-        XCTAssertGreaterThan(peak, 1.01,
-                             "an underdamped arrival passes its target; a critically damped one stops dead")
-        XCTAssertLessThan(peak, 1.1, "the overshoot is a settle, not a bounce off the screen")
-        XCTAssertLessThan(PermissionGuideGeometry.springEnvelope(0.5), peak,
-                          "the peak belongs to the second half of the flight")
+    func testFlightDurationsAndArcStayRestrained() {
+        XCTAssertEqual(PermissionGuideFlight.outwardDuration, 0.46, accuracy: 1e-9)
+        XCTAssertEqual(PermissionGuideFlight.reverseDuration, 0.30, accuracy: 1e-9)
+        XCTAssertEqual(PermissionGuideFlight.reducedDuration, 0.12, accuracy: 1e-9)
+        XCTAssertEqual(PermissionGuideFlight.apexHeight, 48, accuracy: 1e-9)
     }
 
     // MARK: - The path
@@ -81,38 +66,57 @@ final class PermissionGuideFlightTests: XCTestCase {
         XCTAssertEqual(end.size, docked.size)
     }
 
-    func testPathArcsAboveTheStraightLineBetweenTheEndpoints() {
+    func testPathArcsModestlyAboveTheEndpoints() {
         let middle = sample(0.5).frame
-        let chord = (anchor.midY + docked.midY) / 2
-        XCTAssertGreaterThan(
-            middle.midY,
-            chord + PermissionGuideFlight.apexHeight / 2,
-            "the card flies over the chord, not along it: a straight line between a button and a window reads as a slide"
+        let straight = PermissionGuideGeometry.point(
+            from: anchor,
+            to: docked,
+            control: CGPoint(x: (anchor.midX + docked.midX) / 2, y: (anchor.midY + docked.midY) / 2),
+            at: PermissionGuideGeometry.criticalSpringEnvelope(0.5)
         )
+        XCTAssertGreaterThan(middle.midY, straight.y, "subtle lift reads as deliberate without crossing the window")
     }
 
-    func testCardGrowsPastTheDockSizeAndSettlesBackIntoIt() {
-        let widths = [0, 0.3, 0.55, 0.75, 1].map { sample($0).frame.width }
+    func testCardGrowsMonotonicallyWithoutOvershootingDockSize() {
+        let widths = [0, 0.25, 0.5, 0.75, 1].map { sample($0).frame.width }
         XCTAssertEqual(widths.first ?? 0, anchor.width, accuracy: 1e-9)
         XCTAssertEqual(widths.last ?? 0, docked.width, accuracy: 1e-9)
-        for (earlier, later) in zip(widths.prefix(4), widths.dropFirst().prefix(3)) {
-            XCTAssertGreaterThan(later, earlier, "the card grows the whole way out; it never shrinks mid-flight")
+        for (earlier, later) in zip(widths, widths.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(later, earlier)
         }
-        XCTAssertGreaterThan(widths[3], widths[4],
-                             "the arrival overshoot carries the card past its dock size, then it settles back")
+        XCTAssertLessThanOrEqual(widths.max() ?? 0, docked.width + 1e-9)
     }
 
-    func testCornerRadiusRunsFromTwelveToTwentyFour() {
+    func testCornerRadiusSharesTheSameClockFromTwelveToTwenty() {
         XCTAssertEqual(sample(0).cornerRadius, 12, accuracy: 1e-9)
-        XCTAssertEqual(sample(0.5).cornerRadius, 18, accuracy: 1e-9)
-        XCTAssertEqual(sample(1).cornerRadius, 24, accuracy: 1e-9)
+        let settle = PermissionGuideGeometry.criticalSpringEnvelope(0.5)
+        XCTAssertEqual(sample(0.5).cornerRadius, 12 + 8 * settle, accuracy: 1e-9)
+        XCTAssertEqual(sample(1).cornerRadius, 20, accuracy: 1e-9)
     }
 
-    func testShadowIsAbsentAtBothEndsAndStrongestHalfway() {
-        XCTAssertEqual(sample(0).shadowOpacity, 0, accuracy: 1e-12)
+    func testShadowStaysGroundedAtRestAndLiftsMidFlight() {
+        let resting = PermissionGuideFlight.restingShadowOpacity
+        XCTAssertEqual(sample(0).shadowOpacity, resting, accuracy: 1e-12)
         XCTAssertEqual(sample(0.5).shadowOpacity, 1, accuracy: 1e-12)
-        XCTAssertEqual(sample(1).shadowOpacity, 0, accuracy: 1e-12,
-                       "a card that keeps its flight shadow at rest looks permanently airborne")
+        XCTAssertEqual(sample(1).shadowOpacity, resting, accuracy: 1e-12)
+    }
+
+    func testContentOpacityPreventsClippedTextDuringExpansionAndCollapse() {
+        XCTAssertEqual(sample(0).contentOpacity, 0, accuracy: 1e-12)
+        XCTAssertEqual(sample(0.3).contentOpacity, 0, accuracy: 1e-12)
+        XCTAssertGreaterThan(sample(0.6).contentOpacity, 0.4)
+        XCTAssertEqual(sample(0.9).contentOpacity, 1, accuracy: 1e-12)
+        XCTAssertEqual(sample(1).contentOpacity, 1, accuracy: 1e-12)
+
+        let reverse = flight.reversed()
+        XCTAssertEqual(PermissionGuideGeometry.sample(reverse, atProgress: 0).contentOpacity, 1, accuracy: 1e-12)
+        XCTAssertEqual(PermissionGuideGeometry.sample(reverse, atProgress: 0.4).contentOpacity, 0, accuracy: 1e-12)
+
+        let slideOnly = PermissionGuideFlight(
+            startFrame: docked,
+            endFrame: docked.offsetBy(dx: 120, dy: 0)
+        )
+        XCTAssertEqual(PermissionGuideGeometry.sample(slideOnly, atProgress: 0).contentOpacity, 1, accuracy: 1e-12)
     }
 
     func testReversedFlightSwapsTheEndpoints() {
@@ -120,7 +124,7 @@ final class PermissionGuideFlightTests: XCTestCase {
         XCTAssertEqual(reversed.startFrame, docked)
         XCTAssertEqual(reversed.endFrame, anchor)
         XCTAssertEqual(reversed.duration, PermissionGuideFlight.reverseDuration)
-        XCTAssertEqual(reversed.apexHeight, flight.apexHeight, "the way back is the same arc, backwards")
+        XCTAssertEqual(reversed.apexHeight, flight.apexHeight)
     }
 
     func testReversedFlightSamplesBackOntoTheAnchor() {

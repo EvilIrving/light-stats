@@ -85,28 +85,64 @@ final class TrackpadSwitcherGestureKernelTests: XCTestCase {
         )
     }
 
-    func testHorizontalAndVerticalSwipesStepSmoothlyWithRemainder() {
+    func testPointerTracksSmoothlyAcrossTrackpadAndMapsToTiles() {
         var kernel = makeKernel(holdDuration: 0.30)
         _ = kernel.handleFrame(touches: touches([0.30, 0.50, 0.70], y: 0.50), now: 0)
         XCTAssertEqual(kernel.handleHoldTimerFired(now: 0.30), .activate)
+        XCTAssertEqual(kernel.activePointer, CGPoint(x: 0.50, y: 0.50))
 
-        // Swipe right by 0.05 (+1 step, keeping +0.006 remainder).
+        // Slide right and up in one continuous gesture.
+        let moved = kernel.handleFrame(touches: touches([0.45, 0.65, 0.85], y: 0.72), now: 0.35)
+        guard case .pointer(let point) = moved else {
+            XCTFail("Expected .pointer action, got \(moved)")
+            return
+        }
+        XCTAssertEqual(point.x, 0.65, accuracy: 0.001)
+        XCTAssertEqual(point.y, 0.72, accuracy: 0.001)
+
+        // Sub-epsilon jitter emits no update.
         XCTAssertEqual(
-            kernel.handleFrame(touches: touches([0.35, 0.55, 0.75], y: 0.50), now: 0.35),
-            .step(horizontal: 1, verticalRows: 0)
+            kernel.handleFrame(touches: touches([0.4502, 0.6502, 0.8502], y: 0.7201), now: 0.36),
+            .none
         )
 
-        // Fast swipe left by 0.10 (-2 steps).
-        XCTAssertEqual(
-            kernel.handleFrame(touches: touches([0.25, 0.45, 0.65], y: 0.50), now: 0.40),
-            .step(horizontal: -2, verticalRows: 0)
-        )
+        // Clamps safely at trackpad bounds.
+        let clamped = kernel.handleFrame(touches: touches([0.90, 1.00, 1.10], y: 1.20), now: 0.42)
+        guard case .pointer(let clampedPoint) = clamped else {
+            XCTFail("Expected clamped .pointer action, got \(clamped)")
+            return
+        }
+        XCTAssertEqual(clampedPoint.x, 1.0, accuracy: 0.001)
+        XCTAssertEqual(clampedPoint.y, 1.0, accuracy: 0.001)
+    }
 
-        // Vertical upward push (+0.08 in Y -> upper row -1).
-        XCTAssertEqual(
-            kernel.handleFrame(touches: touches([0.25, 0.45, 0.65], y: 0.58), now: 0.46),
-            .step(horizontal: 0, verticalRows: -1)
-        )
+    func testGridLayoutPanelFractionAndTileHitTesting() {
+        let metrics = AppSwitcherGridLayout.metrics(windowCount: 7, available: CGSize(width: 1440, height: 900))
+        XCTAssertEqual(metrics.columns, 4)
+
+        // Top-left edge inset maps to top-left tile (index 0).
+        let topLeft = AppSwitcherGridLayout.panelFraction(forTrackpad: CGPoint(x: 0.14, y: 0.86))
+        XCTAssertEqual(topLeft.x, 0, accuracy: 0.001)
+        XCTAssertEqual(topLeft.y, 0, accuracy: 0.001)
+        XCTAssertEqual(AppSwitcherGridLayout.tileIndex(atPanelFraction: topLeft, windowCount: 7, metrics: metrics), 0)
+
+        // Top-right edge inset maps to index 3.
+        let topRight = AppSwitcherGridLayout.panelFraction(forTrackpad: CGPoint(x: 0.86, y: 0.86))
+        XCTAssertEqual(AppSwitcherGridLayout.tileIndex(atPanelFraction: topRight, windowCount: 7, metrics: metrics), 3)
+
+        // Bottom-center maps to middle tile of centered trailing row (row 1: [4, 5, 6] -> 5).
+        let bottomCenter = AppSwitcherGridLayout.panelFraction(forTrackpad: CGPoint(x: 0.50, y: 0.14))
+        XCTAssertEqual(AppSwitcherGridLayout.tileIndex(atPanelFraction: bottomCenter, windowCount: 7, metrics: metrics), 5)
+
+        // Bottom-right maps to last tile (6).
+        let bottomRight = AppSwitcherGridLayout.panelFraction(forTrackpad: CGPoint(x: 0.86, y: 0.14))
+        XCTAssertEqual(AppSwitcherGridLayout.tileIndex(atPanelFraction: bottomRight, windowCount: 7, metrics: metrics), 6)
+
+        // Screen point stays inside panelFrame.
+        let panelFrame = CGRect(x: 200, y: 100, width: 1000, height: 600)
+        let centerScreen = AppSwitcherGridLayout.screenPoint(forPanelFraction: CGPoint(x: 0.5, y: 0.5), in: panelFrame)
+        XCTAssertEqual(centerScreen.x, 700, accuracy: 0.001)
+        XCTAssertEqual(centerScreen.y, 400, accuracy: 0.001)
     }
 
     func testFloatingOneFingerMidSessionDoesNotCausePhantomJump() {
@@ -290,57 +326,51 @@ final class TrackpadSwitcherEndToEndPipelineTests: XCTestCase {
             .activate
         )
 
-        // 3. Swipe right by +0.05 -> steps +1 to previous window (index 1).
-        let right1Bytes = makeRawMTBuffer(fingers: [
-            (1, 0.352, 0.501, 4),
-            (2, 0.551, 0.500, 4),
-            (3, 0.751, 0.501, 4)
+        // 3. Glide fingers directly toward the bottom-right region of the trackpad -> selects tile directly.
+        let metrics = AppSwitcherGridLayout.metrics(windowCount: windows.count, available: CGSize(width: 1440, height: 900))
+        let glideBytes = makeRawMTBuffer(fingers: [
+            (1, 0.60, 0.25, 4),
+            (2, 0.80, 0.25, 4),
+            (3, 1.00, 0.25, 4)
         ])
-        let step1 = kernel.handleFrame(touches: decode(right1Bytes, count: 3), now: 10.42)
-        XCTAssertEqual(step1, .step(horizontal: 1, verticalRows: 0))
-        XCTAssertTrue(session.advance(by: 1, wraps: false))
-        XCTAssertEqual(session.selectedIndex, 1)
+        let pointerAction = kernel.handleFrame(touches: decode(glideBytes, count: 3), now: 10.42)
+        guard case .pointer(let targetPoint) = pointerAction else {
+            XCTFail("Expected .pointer action, got \(pointerAction)")
+            return
+        }
+        let fraction = AppSwitcherGridLayout.panelFraction(forTrackpad: targetPoint)
+        guard let hoveredIndex = AppSwitcherGridLayout.tileIndex(
+            atPanelFraction: fraction,
+            windowCount: windows.count,
+            metrics: metrics
+        ) else {
+            XCTFail("Expected valid tile index")
+            return
+        }
+        XCTAssertTrue(session.selectWindow(at: hoveredIndex))
+        XCTAssertEqual(session.selectedIndex, 6)
 
-        // 4. Swipe right again by +0.05 -> steps +1 to index 2.
-        let right2Bytes = makeRawMTBuffer(fingers: [
-            (1, 0.402, 0.501, 4),
-            (2, 0.601, 0.500, 4),
-            (3, 0.801, 0.501, 4)
-        ])
-        let step2 = kernel.handleFrame(touches: decode(right2Bytes, count: 3), now: 10.48)
-        XCTAssertEqual(step2, .step(horizontal: 1, verticalRows: 0))
-        XCTAssertTrue(session.advance(by: 1, wraps: false))
-        XCTAssertEqual(session.selectedIndex, 2)
-
-        // 5. Pull fingers downward (-0.08 in trackpad Y) -> moves down 1 row (+1) in 4-col centered grid.
-        // Row 0: [0, 1, 2, 3], Row 1: [4, 5, 6] (centers 0.5, 1.5, 2.5); col 2.0 lands on index 6 (2.5) or 5 (1.5).
-        let downBytes = makeRawMTBuffer(fingers: [
-            (1, 0.402, 0.421, 4),
-            (2, 0.601, 0.420, 4),
-            (3, 0.801, 0.421, 4)
-        ])
-        let stepDown = kernel.handleFrame(touches: decode(downBytes, count: 3), now: 10.55)
-        XCTAssertEqual(stepDown, .step(horizontal: 0, verticalRows: 1))
-        XCTAssertTrue(session.moveRow(by: 1, columns: 4, wraps: false))
-        XCTAssertEqual(session.selectedIndex, 5)
-
-        // 6. Lift fingers (phase = 7 out-of-range) -> commits selected window cleanly.
+        // 4. Lift fingers (phase = 7 out-of-range) -> commits hovered window directly.
         let liftBytes = makeRawMTBuffer(fingers: [
-            (1, 0.402, 0.421, 7),
-            (2, 0.601, 0.420, 7),
-            (3, 0.801, 0.421, 7)
+            (1, 0.60, 0.25, 7),
+            (2, 0.80, 0.25, 7),
+            (3, 1.00, 0.25, 7)
         ])
         XCTAssertEqual(
             kernel.handleFrame(touches: decode(liftBytes, count: 3), now: 10.65),
             .commit
         )
-        XCTAssertEqual(session.commit()?.id, "win-5")
+        XCTAssertEqual(session.commit()?.id, "win-6")
     }
 
     func testLiveHardwareMonitorAttachesAndStopsCleanlyWhenTrackpadPresent() {
         let monitor = MultitouchTrackpadMonitor()
-        if monitor.start() {
-            monitor.stop()
+        for _ in 0..<10 {
+            if monitor.start() {
+                monitor.stop()
+            } else {
+                break
+            }
         }
     }
 }

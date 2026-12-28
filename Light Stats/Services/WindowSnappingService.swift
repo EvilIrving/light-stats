@@ -254,8 +254,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
               let frame = WindowPlacementEngine.resolvedFrame(
                   for: target,
                   screen: screen,
-                  currentSize: current.size,
-                  preferredSize: preferredSize(for: window)
+                  currentSize: current.size
               ) else { return nil }
         return ScreenGeometryProvider.toCocoa(frame)
     }
@@ -288,6 +287,9 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
     /// Also used by the drag pipeline, which has to decide once per drag whether the window under
     /// the pointer is a real window and not, say, a Chrome toolbar flyout.
     func rejection(for window: AXUIElement, processID: pid_t) -> String? {
+        if processID == getpid() {
+            return "self-process"
+        }
         let configuration = currentConfiguration()
         return SnapWindowEligibility.rejection(
             for: candidate(for: window, processID: processID),
@@ -337,15 +339,6 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         visibility.forgetHistory()
     }
 
-    /// Size the window had before it was snapped, exposed so `.center` can restore it rather than
-    /// centring a window at whatever size the previous snap left it.
-    func preferredSize(for window: AXUIElement) -> CGSize? {
-        guard let key = windowKey(for: window) else { return nil }
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return history.record(for: key)?.original.size
-    }
-
     // MARK: - Placement
 
     private func place(
@@ -363,11 +356,6 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         }
 
         let configuration = currentConfiguration()
-        let record = windowKey(for: window).flatMap { key -> CGRect? in
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return history.record(for: key)?.original
-        }
 
         // The restore point is taken **before either path runs**. The previous implementation only
         // recorded it inside the local placement function, so every snap that the system's tiling
@@ -389,8 +377,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
                 target: target,
                 on: window,
                 processID: processID,
-                configuration: configuration,
-                preferredSize: record?.size
+                configuration: configuration
             )
         } else {
             outcome = engine.place(
@@ -399,7 +386,6 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
                     window: window,
                     processID: processID,
                     screen: screen,
-                    preferredSize: record?.size,
                     originFrame: originFrame
                 )
             )
@@ -428,8 +414,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         target: SnapTarget,
         on window: AXUIElement,
         processID: pid_t,
-        configuration: SnapConfiguration,
-        preferredSize: CGSize?
+        configuration: SnapConfiguration
     ) -> WindowPlacementEngine.Outcome {
         let before = AXCommandQueue.shared.sync(label: "snap.native") { () -> CGRect? in
             guard nativeTiling.supports(command, processID: processID),
@@ -444,8 +429,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
                 WindowPlacementEngine.Request(
                     target: target,
                     window: window,
-                    processID: processID,
-                    preferredSize: preferredSize
+                    processID: processID
                 )
             )
         }
@@ -454,8 +438,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
             window: window,
             before: before,
             processID: processID,
-            configuration: configuration,
-            preferredSize: preferredSize
+            configuration: configuration
         )
         return .placed(frame: before, path: "native")
     }
@@ -468,8 +451,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
         window: AXUIElement,
         before: CGRect,
         processID: pid_t,
-        configuration: SnapConfiguration,
-        preferredSize: CGSize?
+        configuration: SnapConfiguration
     ) {
         stateLock.lock()
         let revision = placementRevision
@@ -481,7 +463,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
             self.placementQueue.async { [weak self] in
                 self?.confirmNativeOnWorker(
                     target, window: box.element, before: before, processID: processID,
-                    configuration: configuration, preferredSize: preferredSize, revision: revision
+                    configuration: configuration, revision: revision
                 )
             }
         }
@@ -489,7 +471,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
 
     private func confirmNativeOnWorker(
         _ target: SnapTarget, window: AXUIElement, before: CGRect, processID: pid_t,
-        configuration: SnapConfiguration, preferredSize: CGSize?, revision: UInt64
+        configuration: SnapConfiguration, revision: UInt64
     ) {
             stateLock.lock()
             let isCurrent = placementRevision == revision
@@ -511,8 +493,7 @@ nonisolated final class WindowSnappingService: @unchecked Sendable {
                 WindowPlacementEngine.Request(
                     target: target,
                     window: window,
-                    processID: processID,
-                    preferredSize: preferredSize
+                    processID: processID
                 )
             )
             if let achieved = outcome.achievedFrame, let key = self.windowKey(for: window) {

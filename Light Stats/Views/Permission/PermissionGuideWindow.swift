@@ -119,7 +119,9 @@ final class PermissionGuideWindow: NSPanel {
         onFlightEnd = completion
         applyCardFrame(card)
         cardState.cornerRadius = PermissionGuideFlight.endCornerRadius
-        cardState.shadowOpacity = 0
+        cardState.shadowOpacity = PermissionGuideFlight.restingShadowOpacity
+        cardState.contentOpacity = 1
+        cardState.hasArrived = false
         ignoresMouseEvents = true
         alphaValue = 0
         orderFrontRegardless()
@@ -207,12 +209,16 @@ final class PermissionGuideWindow: NSPanel {
     /// The clock is the authority on when the motion is over, exactly as it is for the island's
     /// spring: a flight whose progress crossed `1` would otherwise stop at the overshoot peak.
     private func completeMotion() {
+        let wasExpanding = flight.map { $0.endFrame.width >= $0.startFrame.width } ?? true
         if let flight { apply(flight, at: 1) }
         flight = nil
         stopTicker()
         watchdog?.cancel()
         watchdog = nil
         ignoresMouseEvents = false
+        if wasExpanding {
+            cardState.hasArrived = true
+        }
         let callback = onFlightEnd
         onFlightEnd = nil
         callback?()
@@ -248,6 +254,7 @@ final class PermissionGuideWindow: NSPanel {
         applyCardFrame(sample.frame)
         cardState.cornerRadius = sample.cornerRadius
         cardState.shadowOpacity = sample.shadowOpacity
+        cardState.contentOpacity = sample.contentOpacity
     }
 
     private func applyCardFrame(_ card: CGRect) {

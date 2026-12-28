@@ -100,6 +100,63 @@ nonisolated enum AppSwitcherGridLayout {
         )
     }
 
+    /// Maps normalized trackpad coordinates (`0...1`, origin bottom-left, Y upward) into top-left
+    /// panel fractions (`0...1`, origin top-left, Y downward), inset from physical trackpad edges
+    /// so every corner tile is reachable without hitting the bezel.
+    static func panelFraction(
+        forTrackpad point: CGPoint,
+        edgeInsetX: CGFloat = 0.14,
+        edgeInsetY: CGFloat = 0.14
+    ) -> CGPoint {
+        let clampedInsetX = min(max(edgeInsetX, 0), 0.4)
+        let clampedInsetY = min(max(edgeInsetY, 0), 0.4)
+        let spanX = max(1 - clampedInsetX * 2, 0.001)
+        let spanY = max(1 - clampedInsetY * 2, 0.001)
+        let u = min(max((point.x - clampedInsetX) / spanX, 0), 1)
+        let vUp = min(max((point.y - clampedInsetY) / spanY, 0), 1)
+        return CGPoint(x: u, y: 1 - vUp)
+    }
+
+    /// Resolves the tile index under a top-left normalized panel fraction (`0...1`), handling
+    /// incomplete centered trailing rows and scrollable grids without dead zones between cards.
+    static func tileIndex(atPanelFraction point: CGPoint, windowCount: Int, metrics: Metrics) -> Int? {
+        guard windowCount > 0 else { return nil }
+        let cols = max(metrics.columns, 1)
+        let rowCount = rows(count: windowCount, columns: cols)
+        let u = min(max(point.x, 0), 1)
+        let v = min(max(point.y, 0), 1)
+
+        let rowIndex = min(Int(v * CGFloat(rowCount)), rowCount - 1)
+        let rowStart = rowIndex * cols
+        let rowItems = min(cols, windowCount - rowStart)
+        guard rowItems > 0 else { return nil }
+
+        let rowWidth = CGFloat(rowItems) * metrics.tileSize.width
+            + CGFloat(max(rowItems - 1, 0)) * spacing
+        let contentWidth = metrics.contentWidth
+        let panelX = u * metrics.panelSize.width
+        let rowStartX = padding + max((contentWidth - rowWidth) * 0.5, 0)
+        let stepX = metrics.tileSize.width + spacing
+        let rawCol = stepX > 0 ? Int(((panelX - rowStartX) / stepX).rounded(.down)) : 0
+        let colIndex = min(max(rawCol, 0), rowItems - 1)
+        return min(rowStart + colIndex, windowCount - 1)
+    }
+
+    /// Converts a top-left normalized panel fraction (`0...1`) into Quartz/AX coordinates inside
+    /// `panelFrameAX`, inset slightly so the visible cursor stays cleanly inside the panel border.
+    static func screenPoint(forPanelFraction point: CGPoint, in panelFrameAX: CGRect) -> CGPoint {
+        let u = min(max(point.x, 0), 1)
+        let v = min(max(point.y, 0), 1)
+        let insetX = min(padding * 0.5, panelFrameAX.width * 0.1)
+        let insetY = min(padding * 0.5, panelFrameAX.height * 0.1)
+        let usableW = max(panelFrameAX.width - insetX * 2, 0)
+        let usableH = max(panelFrameAX.height - insetY * 2, 0)
+        return CGPoint(
+            x: panelFrameAX.minX + insetX + u * usableW,
+            y: panelFrameAX.minY + insetY + v * usableH
+        )
+    }
+
     private static var preferredTileHeight: CGFloat {
         preferredTileWidth * tileAspect + headerHeight
     }

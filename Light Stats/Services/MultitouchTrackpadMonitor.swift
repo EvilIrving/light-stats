@@ -127,6 +127,7 @@ nonisolated final class MultitouchTrackpadMonitor: @unchecked Sendable {
     /// Magic Mouse family IDs (`112`, `113`) must not be treated as trackpads.
     private static let excludedMouseFamilyIDs: Set<Int32> = [112, 113]
 
+    private let lifecycleLock = NSLock()
     private let lock = NSLock()
     private var retainedDeviceList: CFArray?
     private var startedDevices: [UnsafeMutableRawPointer] = []
@@ -150,14 +151,18 @@ nonisolated final class MultitouchTrackpadMonitor: @unchecked Sendable {
             return false
         }
 
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         lock.lock()
         if isStarted {
+            let hasDevices = !startedDevices.isEmpty
             lock.unlock()
-            return !startedDevices.isEmpty
+            return hasDevices
         }
+        lock.unlock()
 
         guard let unmanagedList = symbols.createList() else {
-            lock.unlock()
             DiagnosticLogService.record(
                 level: .info,
                 category: "windowManagement",
@@ -193,7 +198,6 @@ nonisolated final class MultitouchTrackpadMonitor: @unchecked Sendable {
         }
 
         guard !attached.isEmpty else {
-            lock.unlock()
             DiagnosticLogService.record(
                 level: .info,
                 category: "windowManagement",
@@ -203,6 +207,7 @@ nonisolated final class MultitouchTrackpadMonitor: @unchecked Sendable {
             return false
         }
 
+        lock.lock()
         retainedDeviceList = array
         startedDevices = attached
         activeDevice = nil
@@ -212,6 +217,9 @@ nonisolated final class MultitouchTrackpadMonitor: @unchecked Sendable {
     }
 
     func stop() {
+        lifecycleLock.lock()
+        defer { lifecycleLock.unlock() }
+
         lock.lock()
         guard isStarted else {
             lock.unlock()
@@ -219,15 +227,20 @@ nonisolated final class MultitouchTrackpadMonitor: @unchecked Sendable {
         }
         isStarted = false
         let devices = startedDevices
+        let keptDeviceList = retainedDeviceList
         startedDevices = []
         activeDevice = nil
         retainedDeviceList = nil
         lock.unlock()
 
         guard let symbols = Symbols.resolved else { return }
-        for device in devices {
-            _ = symbols.unregisterCallback?(device, multitouchContactTrampoline)
-            _ = symbols.deviceStop(device)
+        // Keep `CFArray` alive until `MTDeviceStop` finishes so `mt_ThreadedMTEntry`'s final
+        // `_CFRelease` cannot race into `__MTDeviceRelease -> MTDeviceStop` on another thread.
+        withExtendedLifetime(keptDeviceList) {
+            for device in devices {
+                _ = symbols.unregisterCallback?(device, multitouchContactTrampoline)
+                _ = symbols.deviceStop(device)
+            }
         }
     }
 

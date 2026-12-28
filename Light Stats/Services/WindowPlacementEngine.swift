@@ -59,9 +59,6 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
         /// `nil` means "the display the window is already on".
         var screen: SnapScreenGeometry?
         var margins: SnapMargins
-        /// Size to use for `.center`, so centring a window that was just maximized returns it to
-        /// its pre-snap size instead of leaving it full-width.
-        var preferredSize: CGSize?
         /// Where the window stood when the drag that asked for this placement began.
         ///
         /// The drop path cannot wait for a frame sample to prove the gesture moved a window: a flick
@@ -76,7 +73,6 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
             processID: pid_t,
             screen: SnapScreenGeometry? = nil,
             margins: SnapMargins = .zero,
-            preferredSize: CGSize? = nil,
             originFrame: CGRect? = nil
         ) {
             self.target = target
@@ -84,7 +80,6 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
             self.processID = processID
             self.screen = screen
             self.margins = margins
-            self.preferredSize = preferredSize
             self.originFrame = originFrame
         }
     }
@@ -97,6 +92,9 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
     /// Running the settle pauses off `AXCommandQueue` lets interactive drags, hotkeys, and focus
     /// commands proceed without stalling behind a 90–540 ms animation wait.
     func place(_ request: Request) -> Outcome {
+        if request.processID == getpid() || AXElementReader.processIdentifier(of: request.window) == getpid() {
+            return .refused(reason: "self-process")
+        }
         switch request.target {
         case .action(.restore):
             // Restore needs the window's history, which the orchestrator owns.
@@ -126,8 +124,7 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
         for target: SnapTarget,
         screen: SnapScreenGeometry,
         margins: SnapMargins = .zero,
-        currentSize: CGSize,
-        preferredSize: CGSize? = nil
+        currentSize: CGSize
     ) -> CGRect? {
         let bounds = screen.visibleFrame
         switch target {
@@ -135,9 +132,8 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
             return SnapGridGeometry.frame(for: rect, in: bounds, margins: margins)
         case .action(let action):
             if action == .center {
-                let size = preferredSize ?? currentSize
                 return WindowSnapGeometry.centeredFrame(
-                    size: size,
+                    size: currentSize,
                     in: SnapGridGeometry.insetBounds(bounds, margins: margins)
                 )
             }
@@ -179,8 +175,7 @@ nonisolated final class WindowPlacementEngine: @unchecked Sendable {
             for: request.target,
             screen: screen,
             margins: request.margins,
-            currentSize: current.size,
-            preferredSize: request.preferredSize
+            currentSize: current.size
         ) else {
             return .refused(reason: "noTargetFrame")
         }

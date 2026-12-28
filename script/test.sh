@@ -40,7 +40,7 @@ xcodebuild test \
     -project "$PROJECT" \
     -scheme "$SCHEME" \
     -destination 'platform=macOS' \
-    "${SIGN_ARGS[@]}" \
+    ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} \
     "$@"
 
 # 只保留 /Applications 与 ~/Applications 下的正式/开发安装副本，DerivedData 临时副本一律注销。

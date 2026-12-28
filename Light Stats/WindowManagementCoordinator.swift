@@ -15,7 +15,6 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
 
     let settings: SettingsManager
     var windowControlsStatusItem: NSStatusItem?
-    var windowControlPermissionAlertShown = false
     /// 用户原本所在的前台 App。原生分屏必须作用在它的窗口上，而打开我们自己的菜单会抢走前台。
     var lastExternalApplicationPID: pid_t?
 
@@ -158,26 +157,12 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
     }
 
     private func startWindowSnapHotKeysOrPrompt() {
-        if windowSnapHotKeyService.start(shortcuts: settings.windowSnap.shortcuts) { return }
-        guard settings.windowSnap.shortcuts.contains(where: \.isBound) else { return }
-        if !windowSnappingService.checkPermission(promptIfNeeded: false) {
-            presentWindowControlPermissionAlert()
-        }
+        _ = windowSnapHotKeyService.start(shortcuts: settings.windowSnap.shortcuts)
     }
 
     private func startTitlebarGesturesOrPrompt() {
         guard !titlebarGestureService.isRunning else { return }
-        if titlebarGestureService.start() { return }
-        presentWindowControlPermissionAlert()
-    }
-
-    func presentWindowControlPermissionAlert() {
-        guard !windowControlPermissionAlertShown else { return }
-        windowControlPermissionAlertShown = true
-        AccessibilityPermission.presentSettingsAlert(
-            title: "settings.windowControl.permissionTitle".localized,
-            message: "settings.windowControl.permissionMessage".localized
-        )
+        _ = titlebarGestureService.start()
     }
 
     private func observePreferencesIfNeeded() {
@@ -188,7 +173,6 @@ final class WindowManagementCoordinator: NSObject, RuntimeFeature, NSMenuItemVal
             .dropFirst()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.windowControlPermissionAlertShown = false
                 self?.syncWindowControlServices()
             }
             .store(in: &cancellables)

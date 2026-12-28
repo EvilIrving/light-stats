@@ -69,14 +69,7 @@ final class ScrollDirectionFeature: RuntimeFeature {
             return
         }
         guard !service.isRunning else { return }
-        if service.start() { return }
-        guard service.checkPermission(promptIfNeeded: false) else {
-            AccessibilityPermission.presentSettingsAlert(
-                title: "settings.scrollReverse.permissionTitle".localized,
-                message: "settings.scrollReverse.permissionMessage".localized
-            )
-            return
-        }
+        _ = service.start()
     }
 
     private func observePreferencesIfNeeded() {

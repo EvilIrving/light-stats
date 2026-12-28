@@ -98,8 +98,8 @@ final class PermissionGuideCenter {
         }
         teardown()
 
-        guard let url = pane.url else {
-            logger.error("Failed to build a System Settings URL for \(pane.rawValue)")
+        guard PermissionSettingsOpener.open(pane) else {
+            logger.error("Failed to open System Settings for \(pane.rawValue)")
             return
         }
         presentation &+= 1
@@ -110,7 +110,6 @@ final class PermissionGuideCenter {
                                     fields: ["pane": .publicValue(pane.rawValue),
                                              "anchor": .publicValue(anchor == nil ? "none" : "rect"),
                                              "replay": .publicValue(replay ? "true" : "false")])
-        NSWorkspace.shared.open(url)
         presentTask = Task { [weak self] in await self?.run(pane: pane, token: token) }
     }
 
@@ -145,9 +144,12 @@ final class PermissionGuideCenter {
         tracker.onDisappear = { [weak self] in self?.dismissAnimated() }
         tracker.startReporting()
 
-        let result = await TCCGrantWatcher(readGrant: { Self.isGranted(pane) }).wait()
+        let result = await TCCGrantWatcher(
+            pollInterval: pane.pollInterval,
+            readGrant: { await Self.isGranted(pane) }
+        ).wait()
         guard token == presentation else { return }
-        resolve(result, pane: pane)
+        await resolve(result, pane: pane, token: token)
 
         // The card can still be on screen (the relaunch phase waits for the user), but this task is
         // finished. Holding it here would make every later `present` a silent no-op for the rest of
@@ -161,7 +163,7 @@ final class PermissionGuideCenter {
             pane: pane,
             side: dock.side,
             appName: Self.appName,
-            dropBundleURL: AppBundleDropSource.hostBundleURL
+            dropBundleURL: pane.action.usesDraggableAppIcon ? AppBundleDropSource.hostBundleURL : nil
         )
         state.onBack = { [weak self] in self?.cancel() }
         let window = PermissionGuideWindow(cardState: state)
@@ -213,7 +215,7 @@ final class PermissionGuideCenter {
 
     // MARK: - Outcomes
 
-    private func resolve(_ result: TCCGrantResult, pane: PermissionPane) {
+    private func resolve(_ result: TCCGrantResult, pane: PermissionPane, token: Int) async {
         DiagnosticLogService.record(category: "permissionGuide", action: "resolved",
                                     fields: ["pane": .publicValue(pane.rawValue),
                                              "result": .publicValue(result.diagnosticName)])
@@ -223,21 +225,22 @@ final class PermissionGuideCenter {
 
         switch result {
         case .granted:
-            toast("permission.guide.granted".localized(pane.displayNameKey.localized),
-                  systemImage: "checkmark.circle", tint: .green)
-            dismissAnimated()
+            await showGrantedAndReturn(pane: pane, token: token)
         case .finishedInSettings where pane == .screenRecording:
             // The guide is the thing that took the user to the pane, so this is the moment the
             // session counts as having been asked — not the moment the card appeared, which would
             // have claimed a restart for a user who pressed Back.
             ScreenRecordingPermission.markRequested()
-            showRelaunchRequired()
+            await showRelaunchRequired(token: token)
         case .finishedInSettings, .timedOut:
             // A refusal and a timeout used to look identical: the card flew away and the user was
             // back at the dead end this feature exists to remove.
             logger.info("Permission guide concluded without reading the grant")
+            if pane == .finderExtension {
+                FinderMenuConfigStore.shared.refreshExtensionStatus()
+            }
             ToastCenter.shared.show(
-                message: "permission.guide.notGranted".localized(pane.displayNameKey.localized),
+                message: pane.notGrantedToastKey.localized(pane.displayNameKey.localized),
                 systemImage: "exclamationmark.triangle",
                 tint: .orange,
                 duration: 3
@@ -246,21 +249,39 @@ final class PermissionGuideCenter {
         }
     }
 
+    /// Confirms the grant in place on the card right where the user's eyes already are, then brings
+    /// Light Stats back to the foreground so the interrupted workflow resumes automatically.
+    private func showGrantedAndReturn(pane: PermissionPane, token: Int) async {
+        if pane == .finderExtension {
+            FinderMenuConfigStore.shared.refreshExtensionStatus()
+        }
+        guard let window else {
+            toast(pane.action.grantedKey.localized(pane.displayNameKey.localized),
+                  systemImage: "checkmark.circle", tint: .green)
+            NSApp.activate(ignoringOtherApps: true)
+            return
+        }
+        window.cardState.phase = .granted
+        let dwellMs = ReduceMotionPreference.isEnabled ? 250 : 650
+        try? await Task.sleep(for: .milliseconds(dwellMs))
+        guard token == presentation else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        dismissAnimated()
+    }
+
     /// The Screen Recording half of "do not show a bare Done": this process cannot read the grant it
     /// was just given, so the card offers the restart that makes it real.
     ///
     /// The verdict is not made here — `ScreenRecordingAuthorization.resolve` is the one rule, and it
     /// is the same rule the settings row reads.
-    private func showRelaunchRequired() {
+    private func showRelaunchRequired(token: Int) async {
         guard let window else { return dismissAnimated() }
         guard ScreenRecordingAuthorization.resolve(
             isGranted: ScreenRecordingPermission.isGranted,
             hasRequestedThisSession: ScreenRecordingPermission.hasBeenRequested
         ) == .requiresRestart else {
-            // Granted after all: this process can read it, so there is nothing to restart.
-            toast("permission.guide.granted".localized(PermissionPane.screenRecording.displayNameKey.localized),
-                  systemImage: "checkmark.circle", tint: .green)
-            return dismissAnimated()
+            await showGrantedAndReturn(pane: .screenRecording, token: token)
+            return
         }
         window.cardState.phase = .relaunchRequired
         window.cardState.onRelaunch = { [weak self] in
@@ -282,7 +303,7 @@ final class PermissionGuideCenter {
 
     // MARK: - Cancelling
 
-    /// The back affordance: undo the flight, then let go.
+    /// The close button: undo the flight, then let go.
     private func cancel() {
         let token = presentation
         presentTask?.cancel()
@@ -352,10 +373,16 @@ final class PermissionGuideCenter {
         return best ?? NSScreen.screens.first
     }
 
-    private static func isGranted(_ pane: PermissionPane) -> Bool {
+    private static func isGranted(_ pane: PermissionPane) async -> Bool {
         switch pane {
-        case .accessibility: return AccessibilityPermission.isTrusted()
-        case .screenRecording: return ScreenRecordingPermission.isGranted
+        case .accessibility:
+            return AccessibilityPermission.isTrusted()
+        case .screenRecording:
+            return ScreenRecordingPermission.isGranted
+        case .finderExtension:
+            return await Task.detached {
+                FinderMenuHostService.extensionStatus() == .enabled
+            }.value
         }
     }
 

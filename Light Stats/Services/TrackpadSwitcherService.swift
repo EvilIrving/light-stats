@@ -374,17 +374,8 @@ nonisolated extension TrackpadSwitcherService {
             cancelHoldTimerOnTapThread()
             activateSwitcherSessionOnTapThread()
 
-        case let .step(horizontal, verticalRows):
-            var moved = false
-            if horizontal != 0 {
-                moved = switcherService.stepTrackpadHorizontal(horizontal) || moved
-            }
-            if verticalRows != 0 {
-                moved = switcherService.stepTrackpadVertical(verticalRows) || moved
-            }
-            if moved {
-                performHaptic(.levelChange)
-            }
+        case .pointer(let normalized):
+            applyTrackpadPointerOnTapThread(normalized)
 
         case .commit:
             cancelHoldTimerOnTapThread()
@@ -402,7 +393,20 @@ nonisolated extension TrackpadSwitcherService {
         swallowedMouseDown = false
         pendingMouseUpDeadline = 0
         setAbsorbEnabledOnTapThread(true)
+        if let initialPointer = kernel.activePointer {
+            applyTrackpadPointerOnTapThread(initialPointer)
+        }
         performHaptic(.alignment)
+    }
+
+    private func applyTrackpadPointerOnTapThread(_ normalized: CGPoint) {
+        let result = switcherService.hoverTrackpadPointer(normalized: normalized)
+        if let screenPoint = result.screenPoint {
+            CGWarpMouseCursorPosition(screenPoint)
+        }
+        if result.moved {
+            performHaptic(.levelChange)
+        }
     }
 
     private func scheduleHoldTimerOnTapThread(deadline: TimeInterval) {

@@ -1,10 +1,51 @@
 import AppKit
+import CoreGraphics
 import SwiftUI
 
 @MainActor
 final class PopoverPanelController {
 
+    struct EventProbe {
+        var mouseLocation: NSPoint
+        var modifierFlags: NSEvent.ModifierFlags
+        var pressedMouseButtons: Int
+        var secondsSinceLeftMouseDown: TimeInterval
+        var secondsSinceRightMouseDown: TimeInterval
+        var secondsSinceKeyDown: TimeInterval
+
+        static func live() -> EventProbe {
+            EventProbe(
+                mouseLocation: NSEvent.mouseLocation,
+                modifierFlags: NSEvent.modifierFlags,
+                pressedMouseButtons: NSEvent.pressedMouseButtons,
+                secondsSinceLeftMouseDown: CGEventSource.secondsSinceLastEventType(
+                    .combinedSessionState,
+                    eventType: .leftMouseDown
+                ),
+                secondsSinceRightMouseDown: CGEventSource.secondsSinceLastEventType(
+                    .combinedSessionState,
+                    eventType: .rightMouseDown
+                ),
+                secondsSinceKeyDown: CGEventSource.secondsSinceLastEventType(
+                    .combinedSessionState,
+                    eventType: .keyDown
+                )
+            )
+        }
+    }
+
+    struct StatusItemHooks {
+        var primaryRectOverride: (() -> NSRect?)?
+        var additionalRectsOverride: (() -> [NSRect])?
+        var eventProbeProvider: () -> EventProbe = { .live() }
+        var clickSettleMilliseconds: Int = PopoverPanelController.defaultStatusItemSettleMilliseconds
+
+        static let live = StatusItemHooks()
+    }
+
     private static let idleTeardownDelayMilliseconds = 1_500
+    private static let defaultStatusItemSettleMilliseconds = 180
+    private static let recentDisqualifyingInputWindowSeconds: TimeInterval = 0.1
 
     var panel: KeyablePanel {
         ensurePanel()
@@ -16,18 +57,18 @@ final class PopoverPanelController {
 
     private var existingPanel: KeyablePanel?
     private var idleTeardownTask: Task<Void, Never>?
+    private var statusItemToggleSettleTask: Task<Void, Never>?
     private let makeRootView: () -> AnyView
     private let contentSize: NSSize
     private let statusItemWindowProvider: () -> NSWindow?
     private let additionalStatusItemWindowsProvider: () -> [NSWindow]
+    private let statusItemHooks: StatusItemHooks
     private let activeTerminationLookup: (String?, pid_t) -> AppMemoryManager.ActiveTermination?
     private let onVisibilityChanged: (Bool) -> Void
     private let onPanelTeardown: () -> Void
 
     private var isDismissingPanel = false
-    private var pendingStatusItemCloseAnchor: PanelAnchor?
-    private var statusItemMouseUpLocalMonitor: Any?
-    private var statusItemMouseUpGlobalMonitor: Any?
+    private var deferredStatusItemDismissReason: PanelDismissReason?
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     private var lastOutsideMouseDownAt: Date?
@@ -42,6 +83,7 @@ final class PopoverPanelController {
         contentSize: NSSize = PopoverContentView.canvasSize,
         statusItemWindowProvider: @escaping () -> NSWindow? = { nil },
         additionalStatusItemWindowsProvider: @escaping () -> [NSWindow] = { [] },
+        statusItemHooks: StatusItemHooks = .live,
         activeTerminationLookup: @escaping (String?, pid_t) -> AppMemoryManager.ActiveTermination? = { _, _ in nil },
         onVisibilityChanged: @escaping (Bool) -> Void = { _ in },
         onPanelTeardown: @escaping () -> Void = {}
@@ -50,6 +92,7 @@ final class PopoverPanelController {
         self.contentSize = contentSize
         self.statusItemWindowProvider = statusItemWindowProvider
         self.additionalStatusItemWindowsProvider = additionalStatusItemWindowsProvider
+        self.statusItemHooks = statusItemHooks
         self.activeTerminationLookup = activeTerminationLookup
         self.onVisibilityChanged = onVisibilityChanged
         self.onPanelTeardown = onPanelTeardown
@@ -60,6 +103,7 @@ final class PopoverPanelController {
         contentSize: NSSize = PopoverContentView.canvasSize,
         statusItemWindowProvider: @escaping () -> NSWindow? = { nil },
         additionalStatusItemWindowsProvider: @escaping () -> [NSWindow] = { [] },
+        statusItemHooks: StatusItemHooks = .live,
         activeTerminationLookup: @escaping (String?, pid_t) -> AppMemoryManager.ActiveTermination? = { _, _ in nil },
         onVisibilityChanged: @escaping (Bool) -> Void = { _ in },
         onPanelTeardown: @escaping () -> Void = {}
@@ -69,6 +113,7 @@ final class PopoverPanelController {
             contentSize: contentSize,
             statusItemWindowProvider: statusItemWindowProvider,
             additionalStatusItemWindowsProvider: additionalStatusItemWindowsProvider,
+            statusItemHooks: statusItemHooks,
             activeTerminationLookup: activeTerminationLookup,
             onVisibilityChanged: onVisibilityChanged,
             onPanelTeardown: onPanelTeardown
@@ -76,18 +121,10 @@ final class PopoverPanelController {
     }
 
     func toggleFromStatusItem(anchorScreenRect: NSRect) {
-        let closedByCurrentStatusItemClick = pendingStatusItemCloseAnchor
-        pendingStatusItemCloseAnchor = nil
-        removeStatusItemMouseUpMonitors()
+        cancelStatusItemToggleInteraction()
 
-        if existingPanel?.isVisible == true {
-            if panelAnchor != .pointer {
-                dismiss(reason: .statusItemToggle)
-                return
-            }
-        } else if let closedAnchor = closedByCurrentStatusItemClick,
-                  closedAnchor != .pointer {
-            // 图标下方的面板因点菜单栏图标在 mouseDown 先 resignKey 再进这里，视为同一次关闭点击，不立刻重开。
+        if existingPanel?.isVisible == true, panelAnchor != .pointer {
+            dismiss(reason: .statusItemToggle)
             return
         }
 
@@ -99,10 +136,10 @@ final class PopoverPanelController {
         show(at: origin, source: "statusItem")
     }
 
-    func recordStatusItemMouseDown() {
-        guard existingPanel?.isVisible == true, !isDismissingPanel else { return }
-        pendingStatusItemCloseAnchor = panelAnchor ?? .statusItem
-        installStatusItemMouseUpMonitors()
+    func cancelStatusItemToggleInteraction() {
+        statusItemToggleSettleTask?.cancel()
+        statusItemToggleSettleTask = nil
+        deferredStatusItemDismissReason = nil
     }
 
     func toggleCleanupAtPointer() {
@@ -133,8 +170,40 @@ final class PopoverPanelController {
         dismiss(reason: .externalRequest)
     }
 
+    func handleGlobalMouseDown(
+        eventType: NSEvent.EventType,
+        modifierFlags: NSEvent.ModifierFlags? = nil
+    ) {
+        guard existingPanel?.isVisible == true, !isDismissingPanel else { return }
+        let probe = statusItemHooks.eventProbeProvider()
+        let resolvedFlags = modifierFlags ?? probe.modifierFlags
+        if eventType == .leftMouseDown,
+           isStatusItemToggleTarget(at: probe.mouseLocation, modifierFlags: resolvedFlags) {
+            beginStatusItemToggleInteraction(deferredReason: .globalMouseDown)
+            return
+        }
+        cancelStatusItemToggleInteraction()
+        lastOutsideMouseDownAt = Date()
+        dismiss(reason: .globalMouseDown)
+    }
+
+    func handlePanelDidResignKey(keyWindow: NSWindow? = NSApp.keyWindow) {
+        guard shouldDismissOnResignKey(keyWindow: keyWindow) else { return }
+        if shouldDeferAutoDismissForStatusItemToggle() {
+            beginStatusItemToggleInteraction(deferredReason: .resignKey)
+            return
+        }
+        cancelStatusItemToggleInteraction()
+        dismiss(reason: .resignKey)
+    }
+
     func handleAppDidResignActive() {
-        guard existingPanel?.isVisible == true else { return }
+        guard existingPanel?.isVisible == true, !isDismissingPanel else { return }
+        if shouldDeferAutoDismissForStatusItemToggle() {
+            beginStatusItemToggleInteraction(deferredReason: .resignActive)
+            return
+        }
+        cancelStatusItemToggleInteraction()
         dismiss(reason: .resignActive)
     }
 
@@ -142,10 +211,8 @@ final class PopoverPanelController {
         guard let activePanel = existingPanel, activePanel.isVisible, !isDismissingPanel else { return }
         isDismissingPanel = true
         defer { isDismissingPanel = false }
-        let recordedReason: PanelDismissReason = (reason == .resignKey && pendingStatusItemCloseAnchor != nil)
-            ? .statusItemToggle
-            : reason
-        recordPanelClosed(panel: activePanel, reason: recordedReason)
+        cancelStatusItemToggleInteraction()
+        recordPanelClosed(panel: activePanel, reason: reason)
         activePanel.endAttachedSheets()
         activePanel.orderOut(nil)
         panelAnchor = nil
@@ -172,30 +239,124 @@ final class PopoverPanelController {
         if isStatusItemWindow(window) { return false }
         return true
     }
+}
 
-    private func isStatusItemWindow(_ window: NSWindow?) -> Bool {
+private extension PopoverPanelController {
+
+    func resolvedPrimaryStatusItemRect() -> NSRect? {
+        if let primaryRectOverride = statusItemHooks.primaryRectOverride {
+            return primaryRectOverride()
+        }
+        return statusItemWindowProvider()?.frame
+    }
+
+    func resolvedAdditionalStatusItemRects() -> [NSRect] {
+        if let additionalRectsOverride = statusItemHooks.additionalRectsOverride {
+            return additionalRectsOverride()
+        }
+        return additionalStatusItemWindowsProvider().map(\.frame)
+    }
+
+    func isStatusItemWindow(_ window: NSWindow?) -> Bool {
         guard let window else { return false }
         if let statusWindow = statusItemWindowProvider(), window === statusWindow { return true }
         return additionalStatusItemWindowsProvider().contains(where: { $0 === window })
     }
 
-    private func isLeftMousePressedOnStatusItem() -> Bool {
-        guard (NSEvent.pressedMouseButtons & 1) != 0,
-              !NSEvent.modifierFlags.contains(.control) else {
+    func isAdditionalStatusItemWindow(_ window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return additionalStatusItemWindowsProvider().contains(where: { $0 === window })
+    }
+
+    func isStatusItemToggleWindow(
+        _ window: NSWindow?,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        guard let window else { return false }
+        if let primary = statusItemWindowProvider(), window === primary {
+            return true
+        }
+        guard !modifierFlags.contains(.control) else {
             return false
         }
-        let mouseLocation = NSEvent.mouseLocation
-        var candidateWindows: [NSWindow] = []
-        if let primary = statusItemWindowProvider() {
-            candidateWindows.append(primary)
+        return additionalStatusItemWindowsProvider().contains(where: { $0 === window })
+    }
+
+    func isStatusItemToggleTarget(
+        at point: NSPoint,
+        modifierFlags: NSEvent.ModifierFlags
+    ) -> Bool {
+        if let primaryRect = resolvedPrimaryStatusItemRect(),
+           primaryRect.width > 0,
+           primaryRect.height > 0,
+           primaryRect.insetBy(dx: -2, dy: -4).contains(point) {
+            return true
         }
-        candidateWindows.append(contentsOf: additionalStatusItemWindowsProvider())
-        return candidateWindows.contains { window in
-            window.frame.insetBy(dx: -2, dy: -4).contains(mouseLocation)
+        guard !modifierFlags.contains(.control) else {
+            return false
+        }
+        return resolvedAdditionalStatusItemRects().contains { rect in
+            rect.width > 0 && rect.height > 0 && rect.insetBy(dx: -2, dy: -4).contains(point)
         }
     }
 
-    private func ensurePanel() -> KeyablePanel {
+    func shouldDeferAutoDismissForStatusItemToggle() -> Bool {
+        if deferredStatusItemDismissReason != nil {
+            return true
+        }
+        let probe = statusItemHooks.eventProbeProvider()
+        guard isStatusItemToggleTarget(at: probe.mouseLocation, modifierFlags: probe.modifierFlags) else {
+            return false
+        }
+        if (probe.pressedMouseButtons & 1) != 0 {
+            return true
+        }
+        let wasJustRightClicked = probe.secondsSinceRightMouseDown < Self.recentDisqualifyingInputWindowSeconds
+            && probe.secondsSinceRightMouseDown < probe.secondsSinceLeftMouseDown
+        if wasJustRightClicked {
+            return false
+        }
+        let wasTriggeredByKeyboardShortcut = probe.secondsSinceKeyDown < Self.recentDisqualifyingInputWindowSeconds
+            && probe.secondsSinceKeyDown < probe.secondsSinceLeftMouseDown
+        if wasTriggeredByKeyboardShortcut {
+            return false
+        }
+        return true
+    }
+
+    func beginStatusItemToggleInteraction(deferredReason: PanelDismissReason) {
+        if deferredStatusItemDismissReason == nil {
+            deferredStatusItemDismissReason = deferredReason
+        }
+        scheduleStatusItemToggleSettlement()
+    }
+
+    func scheduleStatusItemToggleSettlement() {
+        statusItemToggleSettleTask?.cancel()
+        let settleMilliseconds = max(20, statusItemHooks.clickSettleMilliseconds)
+        let pollMilliseconds = max(10, min(40, settleMilliseconds / 3))
+        statusItemToggleSettleTask = Task { @MainActor [weak self] in
+            let holdDeadline = ContinuousClock.now + .seconds(10)
+            while !Task.isCancelled, ContinuousClock.now < holdDeadline {
+                guard let self else { return }
+                if (self.statusItemHooks.eventProbeProvider().pressedMouseButtons & 1) == 0 {
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(pollMilliseconds))
+            }
+            guard !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(settleMilliseconds))
+            guard !Task.isCancelled, let self else { return }
+            guard let reason = self.deferredStatusItemDismissReason else { return }
+            self.deferredStatusItemDismissReason = nil
+            self.statusItemToggleSettleTask = nil
+            if self.existingPanel?.isVisible == true {
+                self.dismiss(reason: reason)
+            }
+        }
+    }
+
+    func ensurePanel() -> KeyablePanel {
         idleTeardownTask?.cancel()
         idleTeardownTask = nil
         if let existingPanel {
@@ -222,17 +383,13 @@ final class PopoverPanelController {
         created.standardWindowButton(.zoomButton)?.isHidden = true
         created.contentView = HitRetainingHostingView(rootView: makeRootView())
         created.onResignKey = { [weak self] in
-            guard let self, self.shouldDismissOnResignKey() else { return }
-            if self.isLeftMousePressedOnStatusItem() {
-                self.recordStatusItemMouseDown()
-            }
-            self.dismiss(reason: .resignKey)
+            self?.handlePanelDidResignKey()
         }
         existingPanel = created
         return created
     }
 
-    private func scheduleIdleTeardown() {
+    func scheduleIdleTeardown() {
         idleTeardownTask?.cancel()
         idleTeardownTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(Self.idleTeardownDelayMilliseconds))
@@ -241,7 +398,7 @@ final class PopoverPanelController {
         }
     }
 
-    private func performIdleTeardownIfEligible() {
+    func performIdleTeardownIfEligible() {
         idleTeardownTask = nil
         guard !isDismissingPanel,
               let activePanel = existingPanel,
@@ -250,8 +407,7 @@ final class PopoverPanelController {
             return
         }
         autoreleasepool {
-            removeStatusItemMouseUpMonitors()
-            pendingStatusItemCloseAnchor = nil
+            cancelStatusItemToggleInteraction()
             activePanel.onResignKey = nil
             activePanel.contentView = nil
             activePanel.close()
@@ -259,16 +415,15 @@ final class PopoverPanelController {
         existingPanel = nil
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(200))
-            guard let self, self.existingPanel == nil else { return }
+            guard !Task.isCancelled, let self, self.existingPanel == nil else { return }
             self.onPanelTeardown()
         }
     }
 
-    private func show(at origin: NSPoint, source: String) {
+    func show(at origin: NSPoint, source: String) {
         idleTeardownTask?.cancel()
         idleTeardownTask = nil
-        pendingStatusItemCloseAnchor = nil
-        removeStatusItemMouseUpMonitors()
+        cancelStatusItemToggleInteraction()
         let activePanel = ensurePanel()
         activePanel.setFrameOrigin(origin)
         var fields = panelDiagnosticFields(for: activePanel)
@@ -290,14 +445,12 @@ final class PopoverPanelController {
         installOutsideClickMonitors()
     }
 
-    private func installOutsideClickMonitors() {
+    func installOutsideClickMonitors() {
         removeOutsideClickMonitors()
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
-        ) { [weak self] _ in
-            guard let self else { return }
-            self.lastOutsideMouseDownAt = Date()
-            self.dismiss(reason: .globalMouseDown)
+        ) { [weak self] event in
+            self?.handleGlobalMouseDown(eventType: event.type, modifierFlags: event.modifierFlags)
         }
         localClickMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown]
@@ -307,48 +460,26 @@ final class PopoverPanelController {
         }
     }
 
-    private func handleLocalMouseDown(_ event: NSEvent) {
+    func handleLocalMouseDown(_ event: NSEvent) {
         if event.type == .leftMouseDown,
-           !event.modifierFlags.contains(.control),
-           isStatusItemWindow(event.window) {
-            recordStatusItemMouseDown()
+           isStatusItemToggleWindow(event.window, modifierFlags: event.modifierFlags) {
+            beginStatusItemToggleInteraction(deferredReason: .localMouseDown)
             return
         }
-        guard shouldDismissOnLocalMouseDown(in: event.window) else { return }
+        let isRunnerContextMenuClick = isAdditionalStatusItemWindow(event.window)
+            && (event.type == .rightMouseDown
+                || (event.type == .leftMouseDown && event.modifierFlags.contains(.control)))
+        let isPrimaryRightClick = (event.window != nil && event.window === statusItemWindowProvider())
+            && event.type == .rightMouseDown
+        guard isRunnerContextMenuClick || isPrimaryRightClick || shouldDismissOnLocalMouseDown(in: event.window) else {
+            return
+        }
+        cancelStatusItemToggleInteraction()
         lastOutsideMouseDownAt = Date()
         dismiss(reason: .localMouseDown)
     }
 
-    private func installStatusItemMouseUpMonitors() {
-        removeStatusItemMouseUpMonitors()
-        statusItemMouseUpLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
-            self?.schedulePendingStatusItemCloseCleanup()
-            return event
-        }
-        statusItemMouseUpGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
-            self?.schedulePendingStatusItemCloseCleanup()
-        }
-    }
-
-    private func schedulePendingStatusItemCloseCleanup() {
-        removeStatusItemMouseUpMonitors()
-        DispatchQueue.main.async { [weak self] in
-            self?.pendingStatusItemCloseAnchor = nil
-        }
-    }
-
-    private func removeStatusItemMouseUpMonitors() {
-        if let statusItemMouseUpLocalMonitor {
-            NSEvent.removeMonitor(statusItemMouseUpLocalMonitor)
-            self.statusItemMouseUpLocalMonitor = nil
-        }
-        if let statusItemMouseUpGlobalMonitor {
-            NSEvent.removeMonitor(statusItemMouseUpGlobalMonitor)
-            self.statusItemMouseUpGlobalMonitor = nil
-        }
-    }
-
-    private func removeOutsideClickMonitors() {
+    func removeOutsideClickMonitors() {
         if let globalClickMonitor {
             NSEvent.removeMonitor(globalClickMonitor)
             self.globalClickMonitor = nil
@@ -359,7 +490,7 @@ final class PopoverPanelController {
         }
     }
 
-    private func recordPanelClosed(panel activePanel: KeyablePanel, reason: PanelDismissReason) {
+    func recordPanelClosed(panel activePanel: KeyablePanel, reason: PanelDismissReason) {
         var fields = panelDiagnosticFields(for: activePanel)
         let frontmost = NSWorkspace.shared.frontmostApplication
         let frontmostBundleId = frontmost?.bundleIdentifier ?? "none"
@@ -397,7 +528,7 @@ final class PopoverPanelController {
         )
     }
 
-    private func panelDiagnosticFields(for activePanel: KeyablePanel) -> [String: String] {
+    func panelDiagnosticFields(for activePanel: KeyablePanel) -> [String: String] {
         let frontmostApplication = NSWorkspace.shared.frontmostApplication
         let keyWindow = NSApp.keyWindow
         let role = PanelKeyWindowRole.resolve(
@@ -418,7 +549,7 @@ final class PopoverPanelController {
         ]
     }
 
-    private func isRecentOutsideClick() -> Bool {
+    func isRecentOutsideClick() -> Bool {
         guard let lastOutsideMouseDownAt else { return false }
         return Date().timeIntervalSince(lastOutsideMouseDownAt) < 0.25
     }

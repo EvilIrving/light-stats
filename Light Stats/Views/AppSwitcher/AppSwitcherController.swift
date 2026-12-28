@@ -29,6 +29,7 @@ final class AppSwitcherController {
     var onChoose: ((Int) -> Void)?
     var onFrameChanged: ((CGRect?) -> Void)?
     var onGridColumnsChanged: ((Int) -> Void)?
+    var onMetricsChanged: ((AppSwitcherGridLayout.Metrics?) -> Void)?
 
     var isPanelVisible: Bool { isShowing }
 
@@ -70,6 +71,7 @@ final class AppSwitcherController {
         renderedWindowIDs = currentIDs
         renderedScreenFrame = available
         onGridColumnsChanged?(metrics.columns)
+        onMetricsChanged?(metrics)
 
         let activeWindow = ensureWindow()
         ensureHostingView(in: activeWindow)
@@ -100,6 +102,7 @@ final class AppSwitcherController {
         isShowing = false
         renderedWindowIDs = []
         onFrameChanged?(nil)
+        onMetricsChanged?(nil)
         guard let activeWindow = window else { return }
         let token = generation
         NSAnimationContext.runAnimationGroup { context in
@@ -123,6 +126,7 @@ final class AppSwitcherController {
         isShowing = false
         renderedWindowIDs = []
         onFrameChanged?(nil)
+        onMetricsChanged?(nil)
         releaseWindow()
     }
 

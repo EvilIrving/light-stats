@@ -11,13 +11,25 @@ import SwiftUI
 @MainActor
 enum CleanupExpandMotion {
     static var animation: Animation? {
-        ReduceMotionPreference.isEnabled ? nil : .spring(response: 0.30, dampingFraction: 0.80)
+        animation(reduceMotion: ReduceMotionPreference.isEnabled)
+    }
+
+    nonisolated static func animation(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.80)
     }
 
     static var disclosureTransition: AnyTransition {
         ReduceMotionPreference.isEnabled
             ? .identity
             : .opacity.combined(with: .move(edge: .top))
+    }
+
+    nonisolated static func shouldPurgeCollapsedMembers(
+        isExpanded: Bool,
+        currentRevision: UInt64,
+        completedRevision: UInt64
+    ) -> Bool {
+        !isExpanded && currentRevision == completedRevision
     }
 }
 

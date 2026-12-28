@@ -164,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func togglePanel() {
 #if DEBUG
         if NSEvent.modifierFlags.contains(.option) {
+            popoverController?.cancelStatusItemToggleInteraction()
             DebugSnapshot.dumpPanel()
             return
         }

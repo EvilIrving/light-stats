@@ -24,6 +24,7 @@ final class PermissionGuideCardState {
     /// thing the card can say is "if you allowed it, restart".
     enum Phase: Sendable, Equatable {
         case guiding
+        case granted
         case relaunchRequired
     }
 
@@ -35,7 +36,10 @@ final class PermissionGuideCardState {
     /// `nil` when the bundle cannot be dragged (translocated, or not an `.app`).
     var dropBundleURL: URL?
     var cornerRadius: CGFloat = PermissionGuideFlight.startCornerRadius
-    var shadowOpacity: Double = 0
+    var shadowOpacity: Double = PermissionGuideFlight.restingShadowOpacity
+    var contentOpacity: Double = 0
+    /// Flips `true` once the card finishes docking so secondary glyph hints play after arrival.
+    var hasArrived = false
     var onBack: @MainActor () -> Void = {}
     var onRelaunch: @MainActor () -> Void = {}
 

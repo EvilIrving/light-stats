@@ -14,7 +14,6 @@ final class FindMouseCoordinator {
     private let settings: SettingsManager
     private let service: FindMouseControlling
     private let license: LicenseManager
-    private var permissionAlertShown = false
     private var cancellables = Set<AnyCancellable>()
 
     init(settings: SettingsManager, service: FindMouseControlling, license: LicenseManager = .shared) {
@@ -48,7 +47,6 @@ final class FindMouseCoordinator {
             .combineLatest(license.$payload)
             .dropFirst()
             .sink { [weak self] isEnabled, payload in
-                self?.permissionAlertShown = false
                 self?.sync(isEnabled: isEnabled, payload: payload)
             }
             .store(in: &cancellables)
@@ -93,16 +91,6 @@ final class FindMouseCoordinator {
 
     private func startOrPrompt() {
         guard !service.isRunning else { return }
-        if service.start() { return }
-        presentPermissionAlert()
-    }
-
-    private func presentPermissionAlert() {
-        guard !permissionAlertShown else { return }
-        permissionAlertShown = true
-        AccessibilityPermission.presentSettingsAlert(
-            title: "settings.findMouse.permissionTitle".localized,
-            message: "settings.findMouse.permissionMessage".localized
-        )
+        _ = service.start()
     }
 }
