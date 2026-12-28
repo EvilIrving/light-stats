@@ -82,42 +82,37 @@ nonisolated enum ApplicationOrdering {
             result.append(all.remove(at: frontCandidateIndex).item)
         }
 
-        let sortedRemaining = all.sorted { lhs, rhs in
-            if lhs.item.isMinimized != rhs.item.isMinimized {
-                return !lhs.item.isMinimized
-            }
-            if !lhs.item.isMinimized {
-                switch (lhs.focusRank, rhs.focusRank) {
-                case let (.some(leftFocus), .some(rightFocus)) where leftFocus != rightFocus:
-                    return leftFocus < rightFocus
-                case (.some, .none):
-                    return true
-                case (.none, .some):
-                    return false
-                default:
-                    break
-                }
-                switch (lhs.item.zOrderRank, rhs.item.zOrderRank) {
-                case let (.some(leftZ), .some(rightZ)) where leftZ != rightZ:
-                    return leftZ < rightZ
-                case (.some, .none):
-                    return true
-                case (.none, .some):
-                    return false
-                default:
-                    break
-                }
-            } else {
-                if let leftFocus = lhs.focusRank, let rightFocus = rhs.focusRank, leftFocus != rightFocus {
-                    return leftFocus < rightFocus
-                }
-            }
-            if lhs.appRank != rhs.appRank { return lhs.appRank < rhs.appRank }
-            return lhs.windowOffset < rhs.windowOffset
-        }
+        let sortedRemaining = all.sorted(by: isOrderedBefore)
 
         result.append(contentsOf: sortedRemaining.map(\.item))
         return result
+    }
+
+    private static func isOrderedBefore(_ lhs: IndexedWindow, _ rhs: IndexedWindow) -> Bool {
+        if lhs.item.isMinimized != rhs.item.isMinimized {
+            return !lhs.item.isMinimized
+        }
+        if !lhs.item.isMinimized {
+            if let order = compareOptionalRank(lhs.focusRank, rhs.focusRank) { return order }
+            if let order = compareOptionalRank(lhs.item.zOrderRank, rhs.item.zOrderRank) { return order }
+        } else if let leftFocus = lhs.focusRank, let rightFocus = rhs.focusRank, leftFocus != rightFocus {
+            return leftFocus < rightFocus
+        }
+        if lhs.appRank != rhs.appRank { return lhs.appRank < rhs.appRank }
+        return lhs.windowOffset < rhs.windowOffset
+    }
+
+    private static func compareOptionalRank(_ lhs: Int?, _ rhs: Int?) -> Bool? {
+        switch (lhs, rhs) {
+        case let (.some(left), .some(right)) where left != right:
+            return left < right
+        case (.some, .none):
+            return true
+        case (.none, .some):
+            return false
+        default:
+            return nil
+        }
     }
 
     private struct IndexedWindow {

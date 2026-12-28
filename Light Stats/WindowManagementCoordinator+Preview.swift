@@ -27,6 +27,11 @@ extension WindowManagementCoordinator {
             let width = Self.switcherThumbnailPixelWidth
             Task { await self.windowThumbnailService.prewarm(ordered, width: width) }
         }
+        configureDockPreviewPipeline()
+        configureAppSwitcherPipeline()
+    }
+
+    private func configureDockPreviewPipeline() {
         dockHoverMonitor.onHover = { [weak self] target in
             self?.presentDockPreview(for: target)
         }
@@ -63,7 +68,9 @@ extension WindowManagementCoordinator {
             self.dockPreviewController.dismiss()
             AXCommandQueue.shared.async { _ = WindowListService.reveal(item) }
         }
+    }
 
+    private func configureAppSwitcherPipeline() {
         appSwitcherService.sessionProvider = {
             let groups = WindowPreviewIndex.shared.currentGroups()
             return AppSwitcherSession(

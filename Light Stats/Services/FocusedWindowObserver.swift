@@ -8,7 +8,7 @@ import ApplicationServices
 import CoreFoundation
 import Foundation
 
-private nonisolated let focusedWindowAXCallback: AXObserverCallback = { _, element, notification, refcon in
+nonisolated private let focusedWindowAXCallback: AXObserverCallback = { _, element, notification, refcon in
     guard let refcon else { return }
     let notifName = notification as String
     let resolvedWindowID = PrivateWindowServerAPI.shared.windowID(of: element)

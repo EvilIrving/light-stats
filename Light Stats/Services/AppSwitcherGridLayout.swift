@@ -112,9 +112,9 @@ nonisolated enum AppSwitcherGridLayout {
         let clampedInsetY = min(max(edgeInsetY, 0), 0.4)
         let spanX = max(1 - clampedInsetX * 2, 0.001)
         let spanY = max(1 - clampedInsetY * 2, 0.001)
-        let u = min(max((point.x - clampedInsetX) / spanX, 0), 1)
-        let vUp = min(max((point.y - clampedInsetY) / spanY, 0), 1)
-        return CGPoint(x: u, y: 1 - vUp)
+        let fracX = min(max((point.x - clampedInsetX) / spanX, 0), 1)
+        let fracYUp = min(max((point.y - clampedInsetY) / spanY, 0), 1)
+        return CGPoint(x: fracX, y: 1 - fracYUp)
     }
 
     /// Resolves the tile index under a top-left normalized panel fraction (`0...1`), handling
@@ -123,10 +123,10 @@ nonisolated enum AppSwitcherGridLayout {
         guard windowCount > 0 else { return nil }
         let cols = max(metrics.columns, 1)
         let rowCount = rows(count: windowCount, columns: cols)
-        let u = min(max(point.x, 0), 1)
-        let v = min(max(point.y, 0), 1)
+        let fracX = min(max(point.x, 0), 1)
+        let fracY = min(max(point.y, 0), 1)
 
-        let rowIndex = min(Int(v * CGFloat(rowCount)), rowCount - 1)
+        let rowIndex = min(Int(fracY * CGFloat(rowCount)), rowCount - 1)
         let rowStart = rowIndex * cols
         let rowItems = min(cols, windowCount - rowStart)
         guard rowItems > 0 else { return nil }
@@ -134,7 +134,7 @@ nonisolated enum AppSwitcherGridLayout {
         let rowWidth = CGFloat(rowItems) * metrics.tileSize.width
             + CGFloat(max(rowItems - 1, 0)) * spacing
         let contentWidth = metrics.contentWidth
-        let panelX = u * metrics.panelSize.width
+        let panelX = fracX * metrics.panelSize.width
         let rowStartX = padding + max((contentWidth - rowWidth) * 0.5, 0)
         let stepX = metrics.tileSize.width + spacing
         let rawCol = stepX > 0 ? Int(((panelX - rowStartX) / stepX).rounded(.down)) : 0
@@ -145,15 +145,15 @@ nonisolated enum AppSwitcherGridLayout {
     /// Converts a top-left normalized panel fraction (`0...1`) into Quartz/AX coordinates inside
     /// `panelFrameAX`, inset slightly so the visible cursor stays cleanly inside the panel border.
     static func screenPoint(forPanelFraction point: CGPoint, in panelFrameAX: CGRect) -> CGPoint {
-        let u = min(max(point.x, 0), 1)
-        let v = min(max(point.y, 0), 1)
+        let fracX = min(max(point.x, 0), 1)
+        let fracY = min(max(point.y, 0), 1)
         let insetX = min(padding * 0.5, panelFrameAX.width * 0.1)
         let insetY = min(padding * 0.5, panelFrameAX.height * 0.1)
         let usableW = max(panelFrameAX.width - insetX * 2, 0)
         let usableH = max(panelFrameAX.height - insetY * 2, 0)
         return CGPoint(
-            x: panelFrameAX.minX + insetX + u * usableW,
-            y: panelFrameAX.minY + insetY + v * usableH
+            x: panelFrameAX.minX + insetX + fracX * usableW,
+            y: panelFrameAX.minY + insetY + fracY * usableH
         )
     }
 

@@ -68,7 +68,7 @@ private typealias MTContactRefconCallbackC = @convention(c) (
     UnsafeMutableRawPointer?
 ) -> Int32
 
-private nonisolated let multitouchContactTrampoline: MTContactRefconCallbackC = { device, rawTouches, count, _, _, refcon in
+nonisolated private let multitouchContactTrampoline: MTContactRefconCallbackC = { device, rawTouches, count, _, _, refcon in
     guard let refcon else { return 0 }
     let monitor = Unmanaged<MultitouchTrackpadMonitor>.fromOpaque(refcon).takeUnretainedValue()
     monitor.handleRawFrame(device: device, rawTouches: rawTouches, count: Int(count))
