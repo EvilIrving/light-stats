@@ -15,7 +15,7 @@ macOS 14+ · Apple Silicon only (`ARCHS = arm64`) · Swift 5.9+ · SwiftUI + App
 - **Process memory footprint, group attribution, termination identity, system RAM math, or desktop utility patterns** → read `docs/process-memory-collection.md` and `docs/tencent-aegis-teardown.md`.
 - **AI usage providers, Keychain credential I/O, circuit breaker, or 5h window warmup** → read `docs/ai-usage-architecture.md`, `docs/ai-usage-providers.md`, and `docs/usage-warmup.md`.
 - **Packaging, Developer ID signing, notarization, Cloudflare R2 upload, self-update, CLI scripts, licensing, or test suite catalog** → read `docs/build-and-release.md`, `script/README.md`, `script/license-tool/README.md`, and `docs/releases/` (`v*.md` curated notes consumed by `script/gen-changelog.sh`; for Intel `x86_64` restoration, read `docs/intel-support.md`).
-- **Durable decisions, public docs & marketing facts** → read `PROJECT_MEMORY.md` (hard-won architectural decisions & constraints), `README.md` (`README.{zh,ja,ko}.md`), `CONTRIBUTING.md`, and `GROWTH.md`.
+- **Durable decisions & public docs** → read `PROJECT_MEMORY.md` (hard-won architectural decisions & constraints), `README.md` (`README.{zh,ja,ko}.md`), and `CONTRIBUTING.md`.
 - **Documentation governance:** Keep only active present-tense truths in repository Markdown. Integrate additions seamlessly and erase obsolete names, transition banners, before/after diffs, and deprecated notes without leaving deletion markers; delete unneeded files outright. Every retained `.md` file must remain directly reachable from this routing table (or an index explicitly linked here).
 
 ---
